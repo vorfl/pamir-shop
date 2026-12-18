@@ -617,6 +617,7 @@ function applyOrder_(products, keys) {
 var LOW_STOCK_PCS = 5;   // «Залишилось N шт» показываем, когда осталось не больше
 var LOW_STOCK_KG = 2;    // то же для весового товара, кг
 var SIGNAL_DAYS = 30;
+var SIGNAL_STATUSES = ['підтверджено', 'відправлено', 'виконано']; // только такие заказы считаются в сигналах популярности
 
 /** Значение колонки «Залишок»: число или null, если ячейка пустая. */
 function leftQty_(v) {
@@ -646,7 +647,7 @@ function saleEnd_(v, tz) {
 }
 
 /**
- * Сигналы из листа «Замовлення» за SIGNAL_DAYS дней (без тестовых, отменённых и «немає в наявності»):
+ * Сигналы из листа «Замовлення» за SIGNAL_DAYS дней (только подтверждённые, отправленные и выполненные; без тестовых):
  *   n[id] — в скольких заказах был товар; r[id] — с какими товарами его брали вместе (не меньше двух раз).
  */
 function orderSignals_(ss) {
@@ -677,7 +678,9 @@ function orderSignals_(ss) {
     var date = row[col.date];
     if (Object.prototype.toString.call(date) !== '[object Date]' || isNaN(date.getTime()) || date.getTime() < from) return;
     var status = cell_(row, col.status);
-    if (cell_(row, col.source).indexOf('test') >= 0 || status === 'немає в наявності' || status === 'скасовано') return;
+    // Выпуск «по итогам аудита»: сигналы («Хіт тижня», «Популярне», «Разом купують») считаются только по подтверждённым заказам,
+    // чтобы неподтверждённые и фальшивые заказы не двигали витрину.
+    if (cell_(row, col.source).indexOf('test') >= 0 || SIGNAL_STATUSES.indexOf(status) < 0) return;
     var ids = [];
     try {
       (JSON.parse(cell_(row, col.svc) || '{}').i || []).forEach(function (it) {
@@ -974,6 +977,11 @@ function checkCatalogText_() {
     lines.push('');
     lines.push('Оптова ціна є, а мінімальний обсяг не зрозумілий (оптова ціна не діє): ' + whBad.slice(0, 30).join(', ') + (whBad.length > 30 ? ' …' : ''));
   }
+  var whHigh = whNotBelowRetail_(cat.products);
+  if (whHigh.length) {
+    lines.push('');
+    lines.push('Оптова ціна не нижча за роздрібну (оптова ціна не діє): ' + whHigh.slice(0, 30).join(', ') + (whHigh.length > 30 ? ' …' : ''));
+  }
   // ID товара, удалённого навсегда, нельзя давать новому товару: путаются статистика и «Повторити замовлення».
   var gone = deletedIdSet_();
   var reused = listProductsAdmin_().filter(function (p) { return gone[p.id]; }).map(function (p) { return p.id; });
@@ -1174,6 +1182,12 @@ function handleOrderCore_(body) {
   }
   ordMark_('rid');
 
+  // 3б. Лимит неподтверждённых заказов на одного покупателя (max_new_orders). Считается до блокировки, по хвосту листа.
+  if (user && !isTest) {
+    var maxNew = ordSettingNum_('max_new_orders', 3, 50);
+    if (maxNew > 0 && newOrdersOf_(String(user.id)) >= maxNew) return { ok: false, error: 'too_many_new', max: maxNew };
+  }
+
   // 4. Цены и наличие — только по таблице. Ценам от клиента не доверяем.
   var catalog;
   if (typeof catalogServe_ === 'function') catalog = buildCatalog_({ lite: true }); // Stage9b4.gs: заказу нужны только цены и наличие по таблице; витринный кэш он не трогает
@@ -1208,7 +1222,7 @@ function handleOrderCore_(body) {
     var whMap = wholesaleMap_().map, whQty = {};
     picked.forEach(function (x) { whQty[x.id] = (whQty[x.id] || 0) + (x.p.t === 'w' ? x.g * x.q / 1000 : x.q); });
     picked.forEach(function (x) {
-      var wp = wholesaleUnit_(whMap[x.id], x.p.t, x.g, whQty[x.id]);
+      var wp = whUsable_(x.p, whMap[x.id]) ? wholesaleUnit_(whMap[x.id], x.p.t, x.g, whQty[x.id]) : 0;
       if (wp > 0 && wp < x.price) { x.price = wp; x.wh = true; if (whIds.indexOf(x.id) < 0) whIds.push(x.id); }
     });
   }
@@ -1244,6 +1258,17 @@ function handleOrderCore_(body) {
       var dupLate = ridDupAnswer_(cache.get('rid_' + rid), fp, ownerKey);
       if (dupLate) return dupLate;
     }
+    // Общий поток заказов за час (orders_hour_max): при превышении заказ не принимается. Только настоящие заказы.
+    var hourKey = 'oh_' + Math.floor(Date.now() / 3600000);
+    var hourCount = 0;
+    if (!isTest) {
+      hourCount = parseInt(cache.get(hourKey), 10) || 0;
+      var hourMax = ordSettingNum_('orders_hour_max', 0, 1000);
+      if (hourMax > 0 && hourCount >= hourMax) return { ok: false, error: 'busy' };
+    }
+    // Остаток: запрошенное по товару (все фасовки вместе) не больше «Залишок». Пустой «Залишок» — без ограничения.
+    var lackLeft = stockShortfall_(picked);
+    if (lackLeft) return { ok: false, error: 'changed', left: lackLeft };
     var rlKey = 'rl_' + (o.uid || 'test');
     var count = parseInt(cache.get(rlKey), 10) || 0;
     if (count >= (o.uid ? MAX_ORDERS_PER_HOUR : MAX_TEST_ORDERS_PER_HOUR)) return { ok: false, error: 'rate_limit' };
@@ -1262,7 +1287,7 @@ function handleOrderCore_(body) {
     }
     o.gifts = gifts.map(function (x) { return x.ua; });
     o.giftsClient = gifts.map(function (x) { return o.lang === 'ru' ? x.ru : x.ua; });
-    svc = { i: compact };
+    svc = { i: compact, sv: 2 }; // sv: 2 — остаток списывается при подтверждении (svc.tk), а не при заказе
     if (o.uid && !isTest && isFirstOrder_(sheet, col, o.uid)) { o.first = true; svc.f = 1; } // отметка «Перше замовлення» для админа
     if (o.gifts.length) svc.g = o.gifts;
     if (o.delivery === 'np' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(body.cityRef || ''))) svc.nc = String(body.cityRef).toLowerCase(); // Ref города из np.city (необязательно): нужен «Створити ТТН», на цену и сумму не влияет
@@ -1292,17 +1317,29 @@ function handleOrderCore_(body) {
     // Номер ответа повтору запоминается сразу после записи строки: даже если дальше что-то упадёт, повтор того же rid второй заказ не создаст.
     if (rid) cache.put('rid_' + rid, JSON.stringify({ n: o.num, f: fp, u: ownerKey }), 21600);
     if (o.uid) { try { clearCart_(o.uid); } catch (err) { console.warn('cart: ' + err); } }
-    // Колонка «Залишок» (если она есть и заполнена) уменьшается сама. Сбой здесь заказ не отменяет.
-    var stockChanged = false;
+    // «Залишок» при заказе не меняется: он списывается один раз при подтверждении (setOrderStatus_), чтобы неподтверждённый заказ не закрывал товар.
+    var alertHour = false;
     if (!isTest) {
-      try { stockChanged = takeFromStock_(compact, true); } catch (err) { console.error('stock: ' + safeErr_(err, true)); }
+      hourCount++;
+      try {
+        cache.put(hourKey, String(hourCount), 3700);
+        var alertAt = ordSettingNum_('orders_hour_alert', 20, 1000);
+        if (alertAt > 0 && hourCount >= alertAt && !cache.get('oha_' + hourKey)) { cache.put('oha_' + hourKey, '1', 3700); alertHour = true; }
+      } catch (err) { console.warn('orders hour: ' + safeErr_(err, true)); }
     }
-    SpreadsheetApp.flush(); // один сброс на всё: строка заказа и остатки зафиксированы до ответа витрине
-    if (stockChanged) clearCatalogCache_(true); // каталог помечается «изменился» после записи; Worker покупатель не дёргает
+    SpreadsheetApp.flush(); // строка заказа зафиксирована до ответа витрине
   } finally {
     lock.releaseLock();
   }
   ordMark_('locked');
+  if (alertHour) { // одно сообщение владельцу в час, уже вне блокировки; сбой Telegram заказ не отменяет
+    var keepActor = actor_;
+    actor_ = null; // notifyOwner_ молчит о «своих» действиях админа; здесь пишет покупатель
+    try {
+      notifyOwner_(props, token, 'Увага: за цю годину вже ' + hourCount + ' замовлень — це незвично багато. Перевірте в таблиці «Замовлення», чи вони справжні. Замовлення поки приймаються.');
+    } catch (err) { console.error('alert: ' + safeErr_(err, true)); }
+    actor_ = keepActor;
+  }
 
   if (viaQueue) {
     // Заказ записан вместе с пометкой «надіслати»: сообщения и отметку клиента отправит orderNotifyJob (Stage9b5.gs) в течение ~минуты.
@@ -1385,6 +1422,80 @@ function completedOrders_(sheet, col, uid) {
   return n;
 }
 
+/** Числовая настройка заказов из листа «Налаштування»: нет строки или не число — умолчание; границы 0..max. */
+function ordSettingNum_(key, def, max) {
+  var v;
+  try { v = readSettings_()[key]; } catch (err) { return def; }
+  v = String(v === null || v === undefined ? '' : v).trim();
+  if (!/^\d{1,6}$/.test(v)) return def;
+  return Math.min(max, Number(v));
+}
+
+/** Сколько заказов этого покупателя в статусе «новий» за последние 7 дней (только хвост листа, четыре узкие колонки, без тестовых). */
+function newOrdersOf_(uid) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_ORDERS);
+  if (!sheet || sheet.getLastRow() < 2) return 0;
+  var col = orderCols_(sheet);
+  if (col.uid < 0 || col.date < 0) return 0;
+  var last = sheet.getLastRow();
+  var start = Math.max(2, last - ORDERS_TAIL + 1), n = last - start + 1;
+  var uids = sheet.getRange(start, col.uid + 1, n, 1).getValues();
+  var dates = sheet.getRange(start, col.date + 1, n, 1).getValues();
+  var sts = sheet.getRange(start, col.status + 1, n, 1).getValues();
+  var srcs = col.source >= 0 ? sheet.getRange(start, col.source + 1, n, 1).getValues() : null;
+  var from = Date.now() - 7 * 24 * 3600 * 1000;
+  var count = 0;
+  for (var i = 0; i < n; i++) {
+    if (String(uids[i][0]).trim() !== uid) continue;
+    var d = dates[i][0];
+    if (Object.prototype.toString.call(d) !== '[object Date]' || isNaN(d.getTime()) || d.getTime() < from) continue;
+    if ((String(sts[i][0]).trim() || STATUS_NEW) !== STATUS_NEW) continue;
+    if (srcs && String(srcs[i][0]).indexOf('test') >= 0) continue;
+    count++;
+  }
+  return count;
+}
+var ORDERS_TAIL = 300;
+
+/** Единицы остатка для строки заказа: кг для весового (граммы × количество / 1000), иначе штуки. */
+function stockUnits_(g, q) { return g > 0 ? g * q / 1000 : q; }
+
+/**
+ * Остатки «Залишок» (только заполненные) по ID: читаются колонки ID и «Залишок», больше ничего. Вызывать под блокировкой.
+ */
+function stockLeftMap_() {
+  var out = {};
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_PRODUCTS);
+  if (!sheet || sheet.getLastRow() < 2) return out;
+  var col = productCols_(sheet);
+  if (col.qty < 0 || col.id < 0) return out;
+  var n = sheet.getLastRow() - 1;
+  var ids = sheet.getRange(2, col.id + 1, n, 1).getValues();
+  var qs = sheet.getRange(2, col.qty + 1, n, 1).getValues();
+  for (var i = 0; i < n; i++) {
+    var id = String(ids[i][0] === null || ids[i][0] === undefined ? '' : ids[i][0]).trim();
+    var left = leftQty_(qs[i][0]);
+    if (id && left !== null && !(id in out)) out[id] = left;
+  }
+  return out;
+}
+
+/** Запрошено больше остатка? null — всё есть; иначе { ID: остаток } только для товаров, которых не хватило. Все фасовки товара складываются. */
+function stockShortfall_(picked) {
+  var want = {}, ids = [];
+  picked.forEach(function (x) {
+    if (!(x.id in want)) { want[x.id] = 0; ids.push(x.id); }
+    want[x.id] += stockUnits_(x.g, x.q);
+  });
+  var left = stockLeftMap_();
+  var lack = null;
+  ids.forEach(function (id) {
+    if (!(id in left)) return;
+    if (Math.round(want[id] * 1000) / 1000 > left[id] + 1e-9) { lack = lack || {}; lack[id] = left[id]; }
+  });
+  return lack;
+}
+
 /**
  * Уменьшает «Залишок» у заказанных товаров: кг для весовых, штуки для остальных.
  * Работает только там, где в ячейке уже стоит число. Дошло до нуля — «Наявність» становится «немає».
@@ -1404,7 +1515,7 @@ function takeFromStock_(compact, noFlush) {
     var left = leftQty_(values[r][col.qty]);
     if (left === null) return;
     var g = Number(it[1]) || 0, q = Number(it[2]) || 0;
-    var next = Math.max(0, Math.round((left - (g > 0 ? g * q / 1000 : q)) * 1000) / 1000);
+    var next = Math.max(0, Math.round((left - stockUnits_(g, q)) * 1000) / 1000);
     values[r][col.qty] = next;
     sheet.getRange(r + 1, col.qty + 1).setValue(next);
     if (next <= 0) sheet.getRange(r + 1, col.stock + 1).setValue('немає');
@@ -2037,6 +2148,19 @@ function setOrderStatus_(num, code, actor, token, extraTarget) {
     if (!found) return { ok: false, error: 'not_found' };
     if (found.o.status === status) return { ok: true, same: true, status: status, told: null };
     found.sheet.getRange(found.rowIndex, found.col.status + 1).setValue(status);
+    // Остаток списывается один раз — при первом подтверждении/отправке/выполнении. Старые заказы (без svc.sv >= 2) списаны при создании.
+    var stockTaken = false;
+    if (code !== 'n' && found.col.svc >= 0 && String(found.o.source).indexOf('test') < 0) {
+      try {
+        var sk = JSON.parse(found.o.svc || '{}') || {};
+        if (sk.sv >= 2 && !sk.tk && Array.isArray(sk.i)) {
+          stockTaken = takeFromStock_(sk.i, true);
+          sk.tk = 1;
+          found.o.svc = JSON.stringify(sk);
+          found.sheet.getRange(found.rowIndex, found.col.svc + 1).setValue(found.o.svc);
+        }
+      } catch (err) { console.error('stock: ' + safeErr_(err, true)); }
+    }
     if (code === 'd' && found.col.svc >= 0) { // когда заказ выполнен — от этого времени считаем просьбу об отзыве
       try {
         var sv = JSON.parse(found.o.svc || '{}') || {};
@@ -2044,6 +2168,7 @@ function setOrderStatus_(num, code, actor, token, extraTarget) {
       } catch (err) { /* служебная ячейка испорчена — отзыв просто не попросим */ }
     }
     SpreadsheetApp.flush();
+    if (stockTaken) clearCatalogCache_(); // «Залишок» изменился: каталог пересоберётся (из админ-панели — и Worker узнает)
     logAction_('Замовлення: статус', num, found.o.status, status);
   } finally {
     lock.releaseLock();
@@ -2341,6 +2466,8 @@ function handleAdmin_(body) {
   if (a === 'admin.products') return { ok: true, products: listProductsAdmin_(), categories: listCategoriesAdmin_(), me: mine };
   if (a === 'admin.product') {
     var patch = body.patch || {};
+    // Пустая правка (нет ни одного известного ключа): ничего не пишем, кэш каталога не сбрасываем, Worker не трогаем.
+    if (typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).some(function (k) { return Object.prototype.hasOwnProperty.call(PATCH_PERM, k); })) return { ok: false, error: 'bad_form' };
     no = null;
     Object.keys(patch).forEach(function (k) { if (!no && PATCH_PERM[k]) no = deny(PATCH_PERM[k]); });
     return no || updateProduct_(String(body.id || ''), patch, false);
@@ -2828,7 +2955,10 @@ var SETTINGS_DEF = [
   ['followup2_days', 'Після замовлення: через скільки днів після статусу «Виконано» надіслати рецепт і кнопку «Повторити замовлення» (0 — вимкнено), рекомендуємо 21; поки увімкнено, старе нагадування remind_days не надсилається', '0'],
   ['followup2_text_ua', 'Після замовлення, друге повідомлення (UA): короткий текст, якщо до куплених товарів немає рецепта. Порожньо і рецепта немає — повідомлення не надсилається', 'Вітаємо! Запаси горіхів і сухофруктів, мабуть, закінчуються. Попереднє замовлення можна повторити в один дотик.'],
   ['followup2_text_ru', 'После заказа, второе сообщение (RU): короткий текст, если к купленным товарам нет рецепта', 'Здравствуйте! Запасы орехов и сухофруктов, наверное, заканчиваются. Прошлый заказ можно повторить в одно касание.'],
-  ['digest_hour', 'Ранкове зведення адмінам зі статистикою: о котрій годині (0–23, за часом таблиці), наприклад 9. Порожньо — зведення вимкнено', ''],
+  ['digest_hour', 'Ранкове зведення адмінам зі статистикою: о котрій годині (0–23, за київським часом), наприклад 9. Порожньо — зведення вимкнено', ''],
+  ['max_new_orders', 'Скільки непідтверджених замовлень («новий») за 7 днів може мати один покупець (0 — без обмеження, до 50), рекомендуємо 3', '3'],
+  ['orders_hour_alert', 'Скільки замовлень за годину вважати незвично багато: власнику прийде одне повідомлення (0 — вимкнено, до 1000), рекомендуємо 20. Замовлення при цьому приймаються', '20'],
+  ['orders_hour_max', 'Скільки замовлень за годину приймати максимум; далі магазин відповідає «зайнято» (0 — без обмеження, до 1000). Залишайте 0, якщо немає атаки', '0'],
   ['np_track_hours', 'Нова пошта: раз на скільки годин перевіряти, чи посилка прибула у відділення, і написати клієнту (0 — вимкнено), рекомендуємо 3; клієнт отримає одне повідомлення, коли посилка прибуде. Працює лише з ключем Нової пошти', '0']
 ].concat([1, 2, 3, 4, 5].reduce(function (acc, i) { // готовые ответы клиенту в админ-панели (необязательные, до 300 знаков)
   acc.push(['reply_' + i + '_ua', 'Готова відповідь клієнту № ' + i + ' (UA, до 300 знаків). Порожньо — шаблону немає', '']);
@@ -2839,7 +2969,7 @@ var SETTINGS_DEF = [
   ['client_data_version', 'Версія даних на телефонах покупців. Змінюється сама після очищення тестових даних. Вручну не міняти', '']
 ]);
 var SRC_LIST_DEFAULT = 'qr1,qr2,insert';
-var SETTINGS_NUM = { np_track_hours: 24, followup1_days: 60, followup2_days: 365, referral_min_order: 100000, mail_every_days: 365, min_order: 100000, gift_from: 100000, loyal_every: 100, remind_days: 365, low_stock: 1000, fresh_days: 365, review_days: 60, cart_remind_hours: 72, cart_mute_days: 365 };
+var SETTINGS_NUM = { max_new_orders: 50, orders_hour_alert: 1000, orders_hour_max: 1000, np_track_hours: 24, followup1_days: 60, followup2_days: 365, referral_min_order: 100000, mail_every_days: 365, min_order: 100000, gift_from: 100000, loyal_every: 100, remind_days: 365, low_stock: 1000, fresh_days: 365, review_days: 60, cart_remind_hours: 72, cart_mute_days: 365 };
 var SETTINGS_MAY_BE_EMPTY = ['notice_ua', 'notice_ru', 'notice_text_ua', 'notice_text_ru', 'feature_id', 'gift_text_ua', 'gift_text_ru', 'loyal_text_ua', 'loyal_text_ru',
   'welcome_photo', 'welcome_video_note', 'contact', 'theme', 'story_text_ua', 'story_text_ru', 'story_photos',
   'father_ids', 'father_text_ua', 'father_text_ru', 'referral_gift_ua', 'referral_gift_ru',
@@ -6170,6 +6300,28 @@ function wholesaleMap_() {
   return out;
 }
 
+/**
+ * Годится ли оптовая цена w для товара каталога p: единица та же (кг для весового, упаковка/штука для остальных)
+ * и оптовая цена строго ниже розничной за ту же единицу. Оптовая цена не ниже розничной нигде не показывается и не применяется.
+ */
+function whUsable_(p, w) {
+  if (!p || !w || (p.t === 'w') !== (w.u === 'kg')) return false;
+  var retail = p.t === 'w' ? Number(p.k) : Number(p.p);
+  return retail > 0 && w.p < retail;
+}
+
+/** ID товаров каталога, у которых оптовая цена той же единицы не ниже розничной (для проверки каталога). */
+function whNotBelowRetail_(products) {
+  var map = wholesaleMap_().map, out = [];
+  products.forEach(function (p) {
+    var w = map[p.id];
+    if (!w || (p.t === 'w') !== (w.u === 'kg')) return;
+    var retail = p.t === 'w' ? Number(p.k) : Number(p.p);
+    if (retail > 0 && w.p >= retail) out.push(p.id);
+  });
+  return out;
+}
+
 /** Оптовая цена одной позиции или 0, если порог объёма не набран. Одинаково считают сервер и витрина. */
 function wholesaleUnit_(w, t, grams, have) {
   if (!w || !(have + 1e-9 >= w.n)) return 0;
@@ -6231,7 +6383,7 @@ function handleWhPrices_(body) {
   var map = wholesaleMap_().map, prices = {};
   JSON.parse(getCatalogJson_()).products.forEach(function (p) { // только товары, которые есть на витрине
     var w = map[p.id];
-    if (w && (p.t === 'w') === (w.u === 'kg')) prices[p.id] = [w.p, w.n, w.u];
+    if (w && whUsable_(p, w)) prices[p.id] = [w.p, w.n, w.u];
   });
   return { ok: true, wh: true, prices: prices };
 }
@@ -6437,7 +6589,7 @@ function whPricelistTexts_(ru) {
     var lines = [];
     catalog.products.forEach(function (p) {
       var w = map[p.id];
-      if (p.c !== c.code || !p.a || !w || (p.t === 'w') !== (w.u === 'kg')) return;
+      if (p.c !== c.code || !p.a || !w || !whUsable_(p, w)) return;
       var n = String(w.n).replace('.', ',');
       var unit = p.t === 'w' ? (ru ? '₴/кг, от ' + n + ' кг' : '₴/кг, від ' + n + ' кг')
         : p.t === 'u' ? (ru ? '₴/шт, от ' + n + ' шт' : '₴/шт, від ' + n + ' шт') : (ru ? '₴/уп., от ' + n + ' уп.' : '₴/уп., від ' + n + ' уп.');

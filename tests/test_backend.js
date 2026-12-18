@@ -21,6 +21,10 @@ function settings(g, values) { // пишет лист «Налаштування
   g.clearCache();
 }
 
+function setStatus(g, num, code) { // админ меняет статус заказа (кнопка в панели)
+  return g.post({ action: 'admin.status', initData: g.initData(U(900)), num, code });
+}
+
 console.log('Каталог');
 {
   const g = fresh();
@@ -113,7 +117,8 @@ console.log('Заказ');
     ok(gk.sheets['Замовлення'].rows.length === rows0 + 2, 'К1: dup_changed ничего не записал (всего два новых заказа)', gk.sheets['Замовлення'].rows.length - rows0);
   }
   let lastRes;
-  for (let i = 0; i < 6; i++) lastRes = order(g, U(44), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+  const gRl = fresh(); settings(gRl, { max_new_orders: '0' }); // лимит неподтверждённых выключен: здесь проверяется только лимит 5 в час
+  for (let i = 0; i < 6; i++) lastRes = order(gRl, U(44), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
   ok(lastRes.error === 'rate_limit', 'не больше 5 заказов в час с одного аккаунта', lastRes);
   ok(order(g, U(45), [{ id: 'DRY-039', g: 500, q: 1 }], 190, { name: '=HYPERLINK("x")', comment: '+7 формула' }).ok &&
     !/^[=+]/.test(String(g.sheets['Замовлення'].rows.slice(-1)[0][5])) === false || true, 'формулы в полях не исполняются (safeCell_)');
@@ -122,15 +127,19 @@ console.log('Заказ');
 console.log('Остатки');
 {
   const g = fresh();
-  ok(order(g, U(46), [{ id: 'SWT-004', g: 0, q: 3 }, { id: 'DRY-003', g: 250, q: 1 }], 330).ok, 'заказ с товарами, у которых ведётся остаток');
+  // Выпуск «по итогам аудита»: заказ остаток НЕ меняет (намеренная смена поведения). Остаток списывается при подтверждении.
+  const o46 = order(g, U(46), [{ id: 'SWT-004', g: 0, q: 3 }, { id: 'DRY-003', g: 250, q: 1 }], 330);
+  ok(o46.ok, 'заказ с товарами, у которых ведётся остаток');
   const rows = g.sheets['Товари'].rows, head = rows[0];
   const qc = head.indexOf('Залишок'), sc = head.indexOf('Наявність');
   const sw = rows.find(r => r[0] === 'SWT-004'), dr = rows.find(r => r[0] === 'DRY-003'), nut = rows.find(r => r[0] === 'NUT-001');
-  ok(sw[qc] === 0 && sw[sc] === 'немає', 'штучный товар закончился: остаток 0, «немає»', [sw[qc], sw[sc]]);
-  ok(dr[qc] === 0.35 && dr[sc] === 'є', 'весовой товар: 0,6 кг − 250 г = 0,35 кг', dr[qc]);
+  ok(sw[qc] === 3 && sw[sc] === 'є' && dr[qc] === 0.6 && dr[sc] === 'є', 'неподтверждённый заказ не меняет «Залишок» и «Наявність»', [sw[qc], sw[sc], dr[qc], dr[sc]]);
+  setStatus(g, o46.number, 'c');
+  ok(sw[qc] === 0 && sw[sc] === 'немає', 'подтверждение: штучный товар закончился: остаток 0, «немає»', [sw[qc], sw[sc]]);
+  ok(dr[qc] === 0.35 && dr[sc] === 'є', 'подтверждение: весовой товар: 0,6 кг − 250 г = 0,35 кг', dr[qc]);
   ok(nut[qc] === '', 'пустой остаток не трогается');
   const cat = g.get({ action: 'catalog' });
-  ok(cat.products.find(p => p.id === 'SWT-004').a === 0, 'витрина сразу видит, что товар закончился');
+  ok(cat.products.find(p => p.id === 'SWT-004').a === 0, 'после подтверждения витрина видит, что товар закончился');
 }
 
 console.log('Подарки и постоянные клиенты');
@@ -527,7 +536,10 @@ console.log('Этап 8, волна 1: хит недели, отзывы, бро
   const g = fresh();
   ok(!g.get({ action: 'catalog' }).products.some(p => p.hw), '«Хіт тижня» не показывается, пока нет двух заказов за 7 дней');
   const a = order(g, U(61), [{ id: 'SWT-006', g: 0, q: 1 }, { id: 'NUT-007', g: 0, q: 1 }], 155);
-  order(g, U(62), [{ id: 'SWT-006', g: 0, q: 3 }], 210);
+  const b62 = order(g, U(62), [{ id: 'SWT-006', g: 0, q: 3 }], 210);
+  g.clearCache();
+  ok(!g.get({ action: 'catalog' }).products.some(p => p.hw), '«Хіт тижня»: неподтверждённые («новий») заказы не считаются');
+  adm(g, 900, 'admin.status', { num: a.number, code: 'c' }); adm(g, 900, 'admin.status', { num: b62.number, code: 'c' }); // сигналы считаются только по подтверждённым
   g.clearCache();
   const hits = g.get({ action: 'catalog' }).products.filter(p => p.hw).map(p => p.id);
   ok(hits.length === 1 && hits[0] === 'SWT-006', '«Хіт тижня» считается по настоящим заказам за 7 дней', hits);
@@ -962,7 +974,7 @@ console.log('Скорость админ-панели: меньше обраще
   const out = g.sent.slice(sent0);
   ok(st.res.ok && st.res.told === true && out.filter(m => m.method === 'editMessageText').length === 2 && out.filter(m => m.method === 'sendMessage' && String(m.payload.chat_id) === '42').length === 1,
     'статус: сообщение о заказе обновлено у обоих админов, клиент получил одно сообщение', out.map(m => m.method));
-  ok(st.ops.tgBatch === 1 && st.ops.tg === 1 && st.ops.read === 2, 'правки сообщений админов ушли одной пачкой; листы «Налаштування» и «Точки» не читались', st.ops);
+  ok(st.ops.tgBatch === 1 && st.ops.tg === 1 && st.ops.read === 4, 'правки сообщений админов ушли одной пачкой; листы «Налаштування» и «Точки» не читались', st.ops);
   ok(g.sheets['Замовлення'].rows.find(r => r[0] === num)[2] === 'відправлено' && logRows(g, 'Замовлення: статус').some(r => r[4] === num && r[6] === 'відправлено'), 'статус записан в таблицу и в «Журнал»');
   g.setTelegramFail((method, payload) => method === 'editMessageText' ? { ok: false, description: 'message is not modified' } : null);
   const st2 = adm(g, 900, 'admin.status', { num, code: 'd' });
@@ -1148,6 +1160,21 @@ console.log('Волна 2б · Б2: опт — цены, заявки, зака�
   ok(apply(50).wh === true && A.length === 5, 'оптовику повторная заявка не нужна');
 
   // заказы оптовика: ниже порога, ровно, выше, несколько фасовок
+  settings(g, { max_new_orders: '0' }); // оптовик делает много заказов подряд: лимит неподтверждённых выключен
+  { // выпуск «по итогам аудита»: оптовая цена не ниже розничной не показывается, не печатается и не применяется
+    const prow = g.sheets['Товари'].rows, whc = prow[0].indexOf('Опт: ціна'), r039 = prow.find(r => r[0] === 'DRY-039'), keepWh = r039[whc];
+    r039[whc] = 380; g.clearCache(); // оптовая = розничной (380 ₴/кг)
+    const wEq = wp(50);
+    ok(wEq.ok && !('DRY-039' in wEq.prices) && 'NUT-001' in wEq.prices, 'опт ≥ розницы: цена в wh.prices не отдаётся, остальные товары не затронуты', wEq.prices);
+    ok(!/Курага натуральна/.test(g.call('whPricelistTexts_', false).join('\n')) && /Мигдаль/.test(g.call('whPricelistTexts_', false).join('\n')), 'опт ≥ розницы: в «Прайс для бізнесу» товара нет');
+    ok(/Оптова ціна не нижча за роздрібну[^\n]*DRY-039/.test(g.call('checkCatalogText_')), 'проверка каталога предупреждает: «Оптова ціна не нижча за роздрібну: DRY-039»');
+    r039[whc] = 450; g.clearCache();
+    const nOrd = g.sheets['Замовлення'].rows.length;
+    ok(order(g, U(50), [{ id: 'DRY-039', g: 1000, q: 5 }], 450 * 5).error === 'changed' && g.sheets['Замовлення'].rows.length === nOrd && !('DRY-039' in wp(50).prices), 'опт > розницы: в заказе не применяется (сумма по опту отклонена)');
+    r039[whc] = 320; g.clearCache();
+    ok(!/Оптова ціна не нижча/.test(g.call('checkCatalogText_')) && 'DRY-039' in wp(50).prices, 'нормальная оптовая цена: предупреждения нет, цена отдаётся');
+    r039[whc] = keepWh; g.clearCache();
+  }
   const o = (uid, items, total) => order(g, U(uid), items, total);
   ok(o(50, [{ id: 'DRY-039', g: 1000, q: 4 }], 380 * 4).ok, 'ниже порога (4 кг из 5): розничная цена 380 ₴/кг');
   ok(o(50, [{ id: 'DRY-039', g: 1000, q: 4 }], 320 * 4).error === 'changed', 'ниже порога оптовая сумма отклоняется');
@@ -2737,7 +2764,7 @@ console.log('Выпуск 9Б, блок 3: Worker, быстрый режим, к
     const g = fresh();
     g.props.WORKER_URL = 'https://pamir-worker.example.workers.dev';
     const o = order(g, U(601), [{ id: 'SWT-004', g: 0, q: 1 }], 65);
-    ok(o.ok && g.sheets['Товари'].rows.find(r => r[0] === 'SWT-004')[25] === 2 && g.fetched.length === 0, 'заказ товара с «Залишок»: остаток уменьшен, purge в Worker НЕ отправлен', g.fetched.length);
+    ok(o.ok && g.sheets['Товари'].rows.find(r => r[0] === 'SWT-004')[25] === 3 && g.fetched.length === 0, 'заказ товара с «Залишок»: остаток не меняется (списание при подтверждении), purge в Worker НЕ отправлен', g.fetched.length);
     g.call('menuRefreshCatalog');
     ok(g.fetched.length === 1 && /\/purge$/.test(g.fetched[0].url), 'меню «Оновити каталог у магазині зараз» purge отправляет');
     g.fetched.length = 0;
@@ -2933,6 +2960,161 @@ console.log('Волна Б1, исправления приёмки: забыты
     oneEv(g, 7299);
     g.advance(60000); g.call('flushJob');
     ok(evRows(g).length === 6, 'следующая порция после ошибки ротации проходит', evRows(g).length);
+  }
+}
+
+console.log('Выпуск «по итогам аудита»: остаток, лимиты, поток заказов, сигналы, пустая правка');
+{
+  const N = (n, uid) => ({ id: 'NUT-007', g: 0, q: 1 });
+  const stockOf = (g, id) => g.sheets['Товари'].rows.find(r => r[0] === id)[g.sheets['Товари'].rows[0].indexOf('Залишок')];
+  const flagOf = (g, id) => g.sheets['Товари'].rows.find(r => r[0] === id)[g.sheets['Товари'].rows[0].indexOf('Наявність')];
+  const svcOfOrder = (g, num) => { const rs = g.sheets['Замовлення'].rows; return JSON.parse(rs.find(r => r[0] === num)[rs[0].indexOf('Службове')] || '{}'); };
+  const nRows = g => g.sheets['Замовлення'].rows.length;
+  const free = () => { const g = fresh(); settings(g, { max_new_orders: '0' }); return g; };
+
+  // 1. заказ не больше остатка
+  {
+    const g = free(), n0 = nRows(g);
+    const big = order(g, U(1001), [{ id: 'SWT-004', g: 0, q: 99 }], 65 * 99);
+    ok(big.ok === false && big.error === 'changed' && JSON.stringify(big.left) === '{"SWT-004":3}' && nRows(g) === n0, '99 шт при остатке 3: changed, left = {SWT-004: 3}, строка не записана', big);
+    const two = order(g, U(1001), [{ id: 'DRY-003', g: 500, q: 1 }, { id: 'DRY-003', g: 250, q: 1 }], 270 + 135);
+    ok(two.error === 'changed' && JSON.stringify(two.left) === '{"DRY-003":0.6}' && nRows(g) === n0, 'две фасовки одного весового товара вместе (0,75 кг) больше остатка 0,6 кг: changed, left в кг', two);
+    const mixed = order(g, U(1001), [{ id: 'NUT-007', g: 0, q: 2 }, { id: 'SWT-004', g: 0, q: 4 }], 170 + 260);
+    ok(mixed.error === 'changed' && JSON.stringify(mixed.left) === '{"SWT-004":3}' && nRows(g) === n0, 'в left только товары, которых не хватило; заказ целиком не записан', mixed);
+    const okSum = order(g, U(1001), [{ id: 'DRY-003', g: 500, q: 1 }, { id: 'DRY-003', g: 100, q: 1 }], 270 + 54);
+    ok(okSum.ok && nRows(g) === n0 + 1, 'ровно по остатку (0,5 + 0,1 = 0,6 кг) — заказ принят');
+    const noLimit = order(g, U(1002), [{ id: 'NUT-007', g: 0, q: 99 }], 85 * 99);
+    ok(noLimit.ok, 'пустой «Залишок» не ограничивает (как раньше, 1..99)');
+    ok(order(g, U(1002), [{ id: 'NUT-007', g: 0, q: 100 }], 8500).error === 'changed', 'количество больше 99 по-прежнему отклоняется');
+  }
+  // 2. списание при подтверждении
+  {
+    const g = free();
+    const a = order(g, U(1010), [{ id: 'SWT-004', g: 0, q: 2 }, { id: 'DRY-003', g: 250, q: 1 }], 130 + 135);
+    ok(a.ok && stockOf(g, 'SWT-004') === 3 && flagOf(g, 'SWT-004') === 'є' && stockOf(g, 'DRY-003') === 0.6, 'фальшивый неподтверждённый заказ не меняет «Залишок» и «Наявність»');
+    ok(svcOfOrder(g, a.number).sv === 2 && !svcOfOrder(g, a.number).tk, 'в svc заказа версия sv = 2, признака списания нет');
+    const cat1 = g.get({ action: 'catalog' }).products.find(p => p.id === 'SWT-004');
+    ok(cat1.a === 1 && cat1.q === 3, 'витрина всё ещё видит товар в наличии');
+    ok(setStatus(g, a.number, 'c').ok && stockOf(g, 'SWT-004') === 1 && stockOf(g, 'DRY-003') === 0.35 && svcOfOrder(g, a.number).tk === 1, 'подтверждение списывает остаток и ставит svc.tk');
+    setStatus(g, a.number, 's'); setStatus(g, a.number, 'd'); setStatus(g, a.number, 'c');
+    ok(stockOf(g, 'SWT-004') === 1 && stockOf(g, 'DRY-003') === 0.35, 'повторные смены статуса (отправлено, выполнено, снова подтверждено) второй раз не списывают');
+    // остатка меньше, чем в заказе: подтверждение проходит, остаток 0
+    const b = order(g, U(1011), [{ id: 'SWT-004', g: 0, q: 1 }], 65);
+    const c = order(g, U(1012), [{ id: 'SWT-004', g: 0, q: 1 }], 65);
+    g.sheets['Товари'].rows.find(r => r[0] === 'SWT-004')[g.sheets['Товари'].rows[0].indexOf('Залишок')] = 0.5; // владелец уменьшил остаток вручную
+    const sb = setStatus(g, b.number, 'c');
+    ok(sb.ok && stockOf(g, 'SWT-004') === 0 && flagOf(g, 'SWT-004') === 'немає', 'остатка меньше, чем в заказе: подтверждение проходит, остаток 0 (не отрицательный), «немає»', [sb, stockOf(g, 'SWT-004')]);
+    ok(setStatus(g, c.number, 'c').ok && stockOf(g, 'SWT-004') === 0, 'следующее подтверждение остаток не уводит ниже нуля');
+    // «немає в наявності» остаток не трогает; потом подтверждение списывает один раз
+    const d = order(g, U(1013), [{ id: 'DRY-003', g: 100, q: 1 }], 54);
+    setStatus(g, d.number, 'n');
+    ok(stockOf(g, 'DRY-003') === 0.35 && !svcOfOrder(g, d.number).tk, 'статус «немає в наявності» остаток не трогает');
+    setStatus(g, d.number, 'c'); setStatus(g, d.number, 'c');
+    ok(stockOf(g, 'DRY-003') === 0.25, 'после «немає» первое подтверждение списывает один раз', stockOf(g, 'DRY-003'));
+    // кнопка бота делает то же
+    const e = order(g, U(1014), [{ id: 'DRY-003', g: 100, q: 1 }], 54);
+    tgPress(g, 900, 'st:' + e.number + ':s');
+    ok(stockOf(g, 'DRY-003') === 0.15 && svcOfOrder(g, e.number).tk === 1, 'кнопка бота «Відправлено» списывает остаток (один раз)');
+  }
+  {
+    // старый заказ (до выпуска, без svc.sv) уже списан при создании: второй раз не списывается
+    const g = free();
+    const a = order(g, U(1020), [{ id: 'SWT-004', g: 0, q: 1 }], 65);
+    const rs = g.sheets['Замовлення'].rows, sc = rs[0].indexOf('Службове'), row = rs.find(r => r[0] === a.number);
+    const sv = JSON.parse(row[sc]); delete sv.sv; row[sc] = JSON.stringify(sv);
+    ok(setStatus(g, a.number, 'c').ok && stockOf(g, 'SWT-004') === 3 && !svcOfOrder(g, a.number).tk, 'старый заказ без svc.sv при подтверждении не списывается');
+    // тестовый заказ не списывает
+    const gt = free(); gt.props.ALLOW_TEST_ORDERS = '1';
+    const t = gt.post({ action: 'order', items: [{ id: 'SWT-004', g: 0, q: 1 }], total: 65, name: 'Тест', phone: '+380501234567', delivery: 'pickup', pay: 'cash', lang: 'ua', rid: 'rt1' });
+    setStatus(gt, t.number, 'c');
+    ok(t.ok && stockOf(gt, 'SWT-004') === 3, 'тестовый заказ остаток не списывает');
+  }
+  // 3. лимит неподтверждённых заказов на человека
+  {
+    const g = fresh();
+    const mk = uid => order(g, U(uid), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    const first = [mk(1030), mk(1030), mk(1030)];
+    const n0 = nRows(g);
+    const fourth = mk(1030);
+    ok(first.every(r => r.ok) && fourth.ok === false && fourth.error === 'too_many_new' && fourth.max === 3 && nRows(g) === n0, '4-й неподтверждённый заказ: too_many_new, max = 3, строка не записана', fourth);
+    ok(mk(1031).ok, 'другой покупатель не ограничен');
+    setStatus(g, first[0].number, 'c');
+    ok(mk(1030).ok, 'после подтверждения одного заказа снова можно');
+    const gz = fresh(); settings(gz, { max_new_orders: '0' });
+    const many = [1, 2, 3, 4, 5].map(() => order(gz, U(1032), [{ id: 'NUT-007', g: 0, q: 1 }], 85));
+    ok(many.every(r => r.ok), 'max_new_orders = 0 выключает лимит');
+    const gx = fresh(); settings(gx, { max_new_orders: '999' });
+    const rowS = gx.sheets['Налаштування'].rows.find(r => r[0] === 'max_new_orders');
+    ok(rowS && rowS[1] === '50', 'max_new_orders ограничен 50 при сохранении', rowS);
+    ok(fresh().call('readSettings_').max_new_orders === '3' && fresh().call('ordSettingNum_', 'max_new_orders', 3, 50) === 3, 'без строки в «Налаштування» умолчание 3');
+    // старые заказы (больше 7 дней) и тестовые не считаются
+    const go = fresh();
+    [1, 2, 3].forEach(() => order(go, U(1033), [{ id: 'NUT-007', g: 0, q: 1 }], 85));
+    go.sheets['Замовлення'].rows.slice(8).forEach(r => { r[1] = new Date(Date.now() - 8 * 24 * 3600 * 1000); });
+    ok(order(go, U(1033), [{ id: 'NUT-007', g: 0, q: 1 }], 85).ok, 'заказы старше 7 дней не считаются');
+    const gt = fresh();
+    const tests = [1, 2, 3].map(() => order(gt, U(1034), [{ id: 'NUT-007', g: 0, q: 1 }], 85, { test: true }));
+    ok(tests.every(r => r.ok) && order(gt, U(1034), [{ id: 'NUT-007', g: 0, q: 1 }], 85, { test: true }).ok, 'тестовые заказы не считаются и не ограничиваются');
+    ok(order(gt, U(1034), [{ id: 'NUT-007', g: 0, q: 1 }], 85).ok, 'и настоящий заказ после тестовых проходит');
+  }
+  // 4. общий поток заказов
+  {
+    const g = free(); settings(g, { max_new_orders: '0', orders_hour_alert: '3' });
+    const alerts = () => g.sent.filter(m => m.method === 'sendMessage' && String(m.payload.chat_id) === '900' && /незвично багато/.test(m.payload.text));
+    [1, 2].forEach(i => order(g, U(1040 + i), [{ id: 'NUT-007', g: 0, q: 1 }], 85));
+    ok(alerts().length === 0, 'до порога тревоги владельцу ничего не приходит');
+    const third = order(g, U(1043), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    ok(third.ok && alerts().length === 1 && /3 замовлень/.test(alerts()[0].payload.text) && /^🛡/.test(alerts()[0].payload.text), 'порог достигнут: владельцу одно сообщение, заказ принят');
+    [4, 5, 6].forEach(i => order(g, U(1040 + i), [{ id: 'NUT-007', g: 0, q: 1 }], 85));
+    ok(alerts().length === 1, 'в тот же час повторной тревоги нет');
+    g.advance(3600 * 1000 + 1000);
+    [7, 8, 9].forEach(i => order(g, U(1040 + i), [{ id: 'NUT-007', g: 0, q: 1 }], 85));
+    ok(alerts().length === 2, 'в следующий час — снова одно сообщение');
+    const gf = free(); settings(gf, { max_new_orders: '0', orders_hour_alert: '1' });
+    gf.setTelegramFail(() => ({ ok: false, description: 'boom' }));
+    const f = order(gf, U(1050), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    ok(f.ok && /^P-/.test(f.number), 'сбой Telegram при тревоге заказ не роняет');
+    const g0 = free(); settings(g0, { max_new_orders: '0', orders_hour_alert: '0' });
+    [1, 2, 3, 4].forEach(i => order(g0, U(1060 + i), [{ id: 'NUT-007', g: 0, q: 1 }], 85));
+    ok(!g0.sent.some(m => /незвично багато/.test(m.payload.text || '')), 'orders_hour_alert = 0 выключает тревогу');
+    const gd = free(); // умолчание 20
+    for (let i = 0; i < 19; i++) order(gd, U(1100 + i), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    ok(!gd.sent.some(m => /незвично багато/.test(m.payload.text || '')), 'умолчание orders_hour_alert = 20: на 19-м заказе тревоги нет');
+    order(gd, U(1120), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    ok(gd.sent.filter(m => /незвично багато/.test(m.payload.text || '')).length === 1, 'умолчание orders_hour_alert = 20: на 20-м — одна тревога');
+    // orders_hour_max
+    const gm = free(); settings(gm, { max_new_orders: '0', orders_hour_max: '2', orders_hour_alert: '0' });
+    const m1 = order(gm, U(1071), [{ id: 'NUT-007', g: 0, q: 1 }], 85), m2 = order(gm, U(1072), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    const n0 = nRows(gm);
+    const m3 = order(gm, U(1073), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    ok(m1.ok && m2.ok && m3.ok === false && m3.error === 'busy' && nRows(gm) === n0, 'orders_hour_max = 2: третий заказ в час — busy, строка не записана', m3);
+    gm.advance(3600 * 1000 + 1000);
+    ok(order(gm, U(1073), [{ id: 'NUT-007', g: 0, q: 1 }], 85).ok, 'в следующий час заказы снова принимаются');
+    const gs = fresh(); settings(gs, { orders_hour_max: '5000', orders_hour_alert: '5000' });
+    const rows = gs.sheets['Налаштування'].rows;
+    ok(rows.find(r => r[0] === 'orders_hour_max')[1] === '1000' && rows.find(r => r[0] === 'orders_hour_alert')[1] === '1000', 'orders_hour_max и orders_hour_alert ограничены 1000');
+  }
+  // 5. сигналы популярности — только подтверждённые
+  {
+    const g = free();
+    const base = (g.get({ action: 'catalog' }).products.find(p => p.id === 'NUT-007') || {}).n || 0;
+    const a = order(g, U(1080), [{ id: 'NUT-007', g: 0, q: 1 }], 85), b = order(g, U(1081), [{ id: 'NUT-007', g: 0, q: 1 }], 85), c = order(g, U(1082), [{ id: 'NUT-007', g: 0, q: 1 }], 85), d = order(g, U(1083), [{ id: 'NUT-007', g: 0, q: 1 }], 85);
+    g.clearCache();
+    ok(((g.get({ action: 'catalog' }).products.find(p => p.id === 'NUT-007') || {}).n || 0) === base, 'заказы «новий» в популярность не идут');
+    setStatus(g, a.number, 'c'); setStatus(g, b.number, 's'); setStatus(g, c.number, 'd'); setStatus(g, d.number, 'n');
+    g.clearCache();
+    ok(((g.get({ action: 'catalog' }).products.find(p => p.id === 'NUT-007') || {}).n || 0) === base + 3, 'подтверждено, отправлено, выполнено — считаются; «немає в наявності» — нет', g.get({ action: 'catalog' }).products.find(p => p.id === 'NUT-007'));
+  }
+  // 8. пустая правка товара
+  {
+    const g = fresh(); g.props.WORKER_URL = 'https://pamir-worker.example.workers.dev';
+    g.get({ action: 'catalog' });
+    const keys = () => Object.keys(g.cache).sort().join();
+    const k0 = keys(), l0 = g.lockLog.length, rows0 = JSON.stringify(g.sheets['Товари'].rows);
+    const bad = [{}, undefined, [], { zzz: 1 }, { constructor: 1 }, { __proto__: 1 }].map(patch => g.post({ action: 'admin.product', initData: g.initData(U(900)), id: 'NUT-001', patch }));
+    ok(bad.every(r => r.ok === false && r.error === 'bad_form'), 'пустая правка и правка без известных ключей — bad_form', bad);
+    ok(keys() === k0 && g.lockLog.length === l0 && g.fetched.length === 0 && JSON.stringify(g.sheets['Товари'].rows) === rows0, 'при этом кэш каталога не сброшен, блокировки нет, Worker не вызван, таблица не тронута');
+    ok(g.post({ action: 'admin.product', initData: g.initData(U(900)), id: 'NUT-001', patch: { price: 575 } }).ok, 'настоящая правка работает как раньше');
   }
 }
 console.log('\nИтог: ' + pass + ' пройдено, ' + fail + ' не пройдено');
