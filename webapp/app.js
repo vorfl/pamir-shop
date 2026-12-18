@@ -1573,7 +1573,7 @@
     add(usual.length ? 3 : 0, 'again', t('secAgain'), '', inStockList(my.bought || []));
     if (all.length >= 8) { // в совсем маленьком каталоге подборки только повторяли бы список ниже
       var pop = popular(40);
-      add(1, 'pop', t('secPop'), pop.real ? t('secPopSub') : '', two(pop.list));
+      add(1, 'pop', t(pop.real ? 'secPop' : 'secRec'), pop.real ? t('secPopSub') : '', two(pop.list));
       add(4, 'sale', t('secSale'), '', two(all.filter(function (p) { return p.a && hasOld(p); })));
       add(5, 'new', t('secNew'), '', two(all.filter(function (p) { return p.a && p.b === 'new'; })));
       add(2, 'sets', t('secSets'), '', two(all.filter(function (p) { return p.a && p.b === 'set'; })));
@@ -1634,7 +1634,7 @@
         '<button type="button" class="btn" data-action="reset">' + esc(t('reset')) + '</button>' +
         (shopInfo().contact ? '<p class="state__text state__ask">' + esc(t('emptyAsk')) + '</p>' +
           '<button type="button" class="btn btn--primary" data-w1="contact">' + esc(t('writeUs')) + '</button>' : '') + '</div>' +
-        railHtml(t('secPop'), '', popular(10).list);
+        railHtml(t(popular(10).real ? 'secPop' : 'secRec'), '', popular(10).list);
       return;
     }
     var hr = home ? homeRails() : null;
@@ -2796,6 +2796,30 @@
     box.scrollIntoView({ block: 'center' });
   }
 
+  /** Остаток из ответа сервера (left): уменьшает количество в корзине, чтобы сумма по фасовкам товара не превышала остаток. Возвращает true, если что-то изменено. */
+  function trimCartToLeft(left) {
+    if (!left || typeof left !== 'object') return false;
+    var changed = false;
+    Object.keys(left).forEach(function (id) {
+      var lim = Number(left[id]);
+      var p = product(id);
+      if (!p || !isFinite(lim) || lim < 0) return;
+      var cap = p.t === 'w' ? lim * 1000 : lim, used = 0;
+      state.cart.i.forEach(function (l) {
+        if (l.id !== id) return;
+        var w = p.t === 'w' ? l.g : 1;
+        var room = Math.max(0, Math.floor((cap - used) / w + 1e-9));
+        if (l.q > room) { l.q = room; changed = true; }
+        used += l.q * w;
+      });
+    });
+    if (changed) {
+      state.cart.i = state.cart.i.filter(function (l) { return l.q > 0; });
+      saveCart();
+    }
+    return changed;
+  }
+
   function orderFailed(code, res) {
     haptic('error');
     if (code === 'dup_changed') {
@@ -2805,19 +2829,25 @@
       return;
     }
     if (code === 'changed') {
+      var cutAny = trimCartToLeft(res && res.left);
       // Сервер пересчитал заказ по таблице и получил другую сумму: показываем свежую корзину.
       setRid('');
       loadWh(true); // статус оптовика мог измениться — цены в корзине пересчитаются
       loadCatalog(true).then(function () {
         setBusy(false);
-        state.cartNoticeInfo = false; state.cartNotice = t('cartChanged');
+        state.cartNoticeInfo = false; state.cartNotice = t(cutAny ? 'errLeft' : 'cartChanged');
         go('cart');
       });
       return;
     }
     setBusy(false);
     if (code === 'min_order') { showFormError(t('minOrder') + ' ' + money(Number(shopInfo().min) || 0)); return; }
-    var known = { rate_limit: 'errRate', bad_auth: 'errAuth', test_off: 'errTestOff' }[code];
+    if (code === 'too_many_new') {
+      var ct = shopInfo().contact ? String(shopInfo().contact) : '';
+      showFormError(ct ? tf('errTooMany', { contact: ct }) : t('errTooManyNoC'));
+      return;
+    }
+    var known = { busy: 'errBusy', rate_limit: 'errRate', bad_auth: 'errAuth', test_off: 'errTestOff' }[code];
     if (known) { showFormError(t(known)); return; }
     // Сеть, таймаут, ошибка сервера: корзина, форма и ключ попытки сохранены — повтор не создаст второй заказ.
     showFormError(t('errSendRetry'), false, true);
@@ -3795,7 +3825,7 @@
   var SET_GROUPS = [
     ['shop', 'setGShop', /^(notice_|contact$|feature_|father_|home_rails_max$|low_stock$|fresh_days$|src_list$|hint_)/],
     ['gifts', 'setGGifts', /^(gift_|loyal_|referral_)/],
-    ['pay', 'setGPay', /^(pay_|min_order$|address_|hours_)/],
+    ['pay', 'setGPay', /^(pay_|min_order$|address_|hours_|max_new_orders$|orders_hour_)/],
     ['texts', 'setGTexts', /^(bot_|greeting|welcome_|biz_soon_|confirm_|story_|reply_)/],
     ['remind', 'setGRemind', /^(remind_days$|remind_text_|review_days$|cart_remind_hours$|cart_mute_days$|mail_every_days$|followup[12]_|digest_hour$|np_track_hours$)/],
     ['season', 'setGSeason', /^(theme|ny_)/]
@@ -3857,7 +3887,7 @@
         setHintsHtml(f.k) + '</div>';
     }
     var inner;
-    if (f.k === 'min_order' || f.k === 'gift_from' || f.k === 'loyal_every' || f.k === 'remind_days' || f.k === 'cart_mute_days' || /^(followup[12]_days|digest_hour|np_track_hours)$/.test(f.k)) inner = fRow(f.k, f.label, f.v, 'type="text" inputmode="numeric" maxlength="6"');
+    if (f.k === 'min_order' || f.k === 'gift_from' || f.k === 'loyal_every' || f.k === 'remind_days' || f.k === 'cart_mute_days' || /^(followup[12]_days|digest_hour|np_track_hours|max_new_orders|orders_hour_alert|orders_hour_max)$/.test(f.k)) inner = fRow(f.k, f.label, f.v, 'type="text" inputmode="numeric" maxlength="6"');
     else if (/^(gift|loyal)_text_/.test(f.k)) inner = fRow(f.k, f.label, f.v, 'type="text" maxlength="120"');
     else if (f.k === 'referral_min_order' || f.k === 'mail_every_days') inner = fRow(f.k, f.label, f.v, 'type="text" inputmode="numeric" maxlength="6"');
     else if (f.k === 'hint_id' || f.k === 'hint_tag') inner = fRow(f.k, f.label, f.v, 'type="text" maxlength="' + (f.k === 'hint_id' ? 20 : 40) + '" autocapitalize="' + (f.k === 'hint_id' ? 'characters' : 'none') + '"');
@@ -6132,11 +6162,22 @@
   /** Оптовая цена позиции или 0, если человек не оптовик или порог объёма не набран. Та же формула, что на сервере. */
   function whUnit(p, g) {
     var x = wh.on && p ? wh.prices[p.id] : null;
+    if (x && !whBelowRetail(p, x)) x = null;
     if (!x || (p.t === 'w') !== (x[2] === 'kg') || whQty(p) + 1e-9 < x[1]) return 0;
     return p.t === 'w' ? Math.round(x[0] * g / 1000) : Math.round(x[0]);
   }
+  /** Оптовая цена показывается только если она ниже розничной за ту же единицу (старый бэкенд мог прислать иначе). */
+  function whBelowRetail(p, x) {
+    var base = 0;
+    if (p.t === 'w') { // как сервер: с ценой за 1 кг из таблицы (поле k); особые цены фасовок не учитываются, иначе суммы витрины и сервера разойдутся
+      base = Number(p.k) || 0;
+      if (!(base > 0)) (p.v || []).forEach(function (v) { if (v[0] > 0 && v[1] > 0) { var k = v[1] * 1000 / v[0]; if (!base || k < base) base = k; } });
+    } else base = unitPrice(p, 0);
+    return !(base > 0) || Number(x[0]) < base;
+  }
   function whSheetHtml(p) {
     var x = wh.on ? wh.prices[p.id] : null;
+    if (x && !whBelowRetail(p, x)) x = null;
     if (x) return '<p class="note note--opt">' + esc(tf(p.t === 'w' ? 'whFromKg' : p.t === 'u' ? 'whFromPcs' : 'whFromPack', { n: num(x[1]), p: money(x[0]) })) + '</p>';
     if (p.wb && inTelegram && !wh.on) return '<button type="button" class="linkbtn" data-w1="go" data-view="biz">' + esc(t('whLink')) + '</button>';
     return '';
@@ -6147,7 +6188,7 @@
     var seenId = {}, html = '';
     state.cart.i.forEach(function (l) {
       var p = product(l.id), x = p ? wh.prices[p.id] : null;
-      if (!p || !x || seenId[p.id] || !(unitPrice(p, l.g) > 0) || (p.t === 'w') !== (x[2] === 'kg')) return;
+      if (!p || !x || !whBelowRetail(p, x) || seenId[p.id] || !(unitPrice(p, l.g) > 0) || (p.t === 'w') !== (x[2] === 'kg')) return;
       seenId[p.id] = 1;
       var left = x[1] - whQty(p);
       if (left > 1e-9) html += '<p class="note note--opt">' + esc(tf(p.t === 'w' ? 'whLeftKg' : 'whLeftPcs', { name: name(p), n: num(left) })) + '</p>';
@@ -7158,6 +7199,10 @@
     ua: {
       nyGiftsTitle: 'Подарунки до свят', fGiftNote: 'Підпис до подарунка', giftNotePh: 'Наприклад: Мамі від Олени', giftNoteCount: '{n} / 120',
       errSendRetry: 'Не вдалося надіслати — спробуйте ще раз', retryOrder: 'Спробувати ще раз',
+      errLeft: 'Цього товару залишилось менше, ніж у кошику. Ми зменшили кількість — перевірте кошик і оформіть ще раз.',
+      errTooMany: 'У вас уже є замовлення, які ми ще не підтвердили. Дочекайтеся підтвердження або напишіть нам — {contact}.',
+      errTooManyNoC: 'У вас уже є замовлення, які ми ще не підтвердили. Дочекайтеся підтвердження або напишіть нам у Telegram.',
+      errBusy: 'Зараз дуже багато замовлень. Спробуйте, будь ласка, за кілька хвилин.', secRec: 'Радимо',
       dupChanged: 'Попереднє замовлення {n} уже прийняте. Зміни, зроблені після цього (у кошику чи в параметрах замовлення, наприклад «Якщо товару немає» або місто), до нього не потрапили. Щоб замовити ще — приберіть зайве з кошика й надішліть решту окремим замовленням. Щоб змінити те замовлення — напишіть нам.',
       dupChangedNoNum: 'Попереднє замовлення вже прийняте. Зміни, зроблені після цього (у кошику чи в параметрах замовлення, наприклад «Якщо товару немає» або місто), до нього не потрапили. Щоб замовити ще — приберіть зайве з кошика й надішліть решту окремим замовленням. Щоб змінити те замовлення — напишіть нам.',
       sendAsNew: 'Надіслати кошик як нове замовлення', dupEditCart: 'Змінити кошик', dupWrite: 'Напишіть нам',
@@ -7224,6 +7269,10 @@
     ru: {
       nyGiftsTitle: 'Подарки к праздникам', fGiftNote: 'Подпись к подарку', giftNotePh: 'Например: Маме от Елены', giftNoteCount: '{n} / 120',
       errSendRetry: 'Не удалось отправить — попробуйте ещё раз', retryOrder: 'Повторить отправку',
+      errLeft: 'Этого товара осталось меньше, чем в корзине. Мы уменьшили количество — проверьте корзину и оформите ещё раз.',
+      errTooMany: 'У вас уже есть заказы, которые мы ещё не подтвердили. Дождитесь подтверждения или напишите нам — {contact}.',
+      errTooManyNoC: 'У вас уже есть заказы, которые мы ещё не подтвердили. Дождитесь подтверждения или напишите нам в Telegram.',
+      errBusy: 'Сейчас очень много заказов. Попробуйте, пожалуйста, через несколько минут.', secRec: 'Советуем',
       sh_bot_short: 'Короткое описание бота (до 120 знаков): видно в профиле бота. В Telegram попадает, когда в таблице выбран пункт меню PAMIR → «Оновити опис бота». Пусто — этот языковой вариант пропускается.',
       sh_bot_desc: 'Полное описание бота (до 512 знаков): видно в чате с ботом, пока человек ещё не нажал «Начать». В Telegram попадает тем же пунктом меню «Оновити опис бота». Пусто — пропускается.',
       sh_greeting: 'Первое сообщение бота клиенту, который ещё не заказывал, после команды /start. {name} подставляет имя клиента из Telegram. Переносы строк сохраняются.',
@@ -7295,11 +7344,14 @@
       sh_followup1_days: 'Через скільки днів після статусу «Виконано» бот спитає «Як вам замовлення?». Рекомендуємо 3; поки увімкнено, окреме прохання оцінити замовлення не надсилається. 0 — вимкнено.',
       sh_followup2_days: 'Через скільки днів після статусу «Виконано» бот надішле рецепт до купленого й кнопку «Повторити замовлення». Рекомендуємо 21; поки увімкнено, старе нагадування не надсилається. 0 — вимкнено.',
       sh_followup2_text: 'Короткий текст другого повідомлення, коли до купленого немає рецепта. Порожньо й рецепта немає — повідомлення не надсилається.',
-      sh_digest_hour: 'О котрій годині (0–23, за часом таблиці) адміни з правом «Статистика» отримують ранкове зведення. Порожньо — зведення вимкнено.',
+      sh_digest_hour: 'О котрій годині (0–23, за київським часом) адміни з правом «Статистика» отримують ранкове зведення. Порожньо — зведення вимкнено.',
+      sh_max_new_orders: 'Скільки непідтверджених замовлень (за останні 7 днів) може мати один покупець. Понад це — просимо дочекатися підтвердження. 0 — без обмеження.',
+      sh_orders_hour_alert: 'Скільки замовлень за годину вважати напливом: власник отримає одне сповіщення на годину, замовлення приймаються далі. 0 — вимкнено.',
+      sh_orders_hour_max: 'Скільки замовлень за годину магазин приймає. Понад це покупці бачать прохання спробувати за кілька хвилин. 0 — без обмеження.',
       sh_np_track_hours: 'Раз на скільки годин перевіряти, чи посилка Нової пошти прибула у відділення, і писати про це клієнтові. Рекомендуємо 3; 0 — вимкнено. Працює лише з ключем Нової пошти.',
       sx_hint_tag: 'для плову', sx_hint_id: 'SET-001',
       sx_hint_text_ua: 'До плову: набір спецій від батька — {ціна}', sx_hint_text_ru: 'К плову: набор специй от отца — {цена}',
-      sx_followup1_days: '3', sx_followup2_days: '21', sx_digest_hour: '9', sx_np_track_hours: '3',
+      sx_max_new_orders: '3', sx_orders_hour_alert: '15', sx_orders_hour_max: '0', sx_followup1_days: '3', sx_followup2_days: '21', sx_digest_hour: '9', sx_np_track_hours: '3',
       sx_followup2_text_ua: 'Вітаємо! Запаси горіхів і сухофруктів, мабуть, закінчуються. Попереднє замовлення можна повторити в один дотик.',
       sx_followup2_text_ru: 'Здравствуйте! Запасы орехов и сухофруктов, наверное, заканчиваются. Прошлый заказ можно повторить в одно касание.'
     },
@@ -7315,7 +7367,10 @@
       sh_followup1_days: 'Через сколько дней после статуса «Виконано» бот спросит «Как вам заказ?». Рекомендуем 3; пока включено, отдельная просьба оценить заказ не отправляется. 0 — выключено.',
       sh_followup2_days: 'Через сколько дней после статуса «Виконано» бот пришлёт рецепт к купленному и кнопку «Повторить заказ». Рекомендуем 21; пока включено, старое напоминание не отправляется. 0 — выключено.',
       sh_followup2_text: 'Короткий текст второго сообщения, когда к купленному нет рецепта. Пусто и рецепта нет — сообщение не отправляется.',
-      sh_digest_hour: 'В котором часу (0–23, по времени таблицы) админы с правом «Статистика» получают утреннюю сводку. Пусто — сводка выключена.',
+      sh_digest_hour: 'В котором часу (0–23, по киевскому времени) админы с правом «Статистика» получают утреннюю сводку. Пусто — сводка выключена.',
+      sh_max_new_orders: 'Сколько неподтверждённых заказов (за последние 7 дней) может быть у одного покупателя. Сверх этого просим дождаться подтверждения. 0 — без ограничения.',
+      sh_orders_hour_alert: 'Сколько заказов за час считать наплывом: владелец получит одно уведомление в час, заказы принимаются дальше. 0 — выключено.',
+      sh_orders_hour_max: 'Сколько заказов в час принимает магазин. Сверх этого покупатели видят просьбу попробовать через несколько минут. 0 — без ограничения.',
       sh_np_track_hours: 'Раз в сколько часов проверять, прибыла ли посылка Новой почты в отделение, и писать об этом клиенту. Рекомендуем 3; 0 — выключено. Работает только с ключом Новой почты.'
     }
   };

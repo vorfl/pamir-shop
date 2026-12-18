@@ -1183,7 +1183,7 @@ function handleOrderCore_(body) {
   ordMark_('rid');
 
   // 3б. Лимит неподтверждённых заказов на одного покупателя (max_new_orders). Считается до блокировки, по хвосту листа.
-  if (user && !isTest) {
+  if (user && !isTest && !adminAccess_(user.id, props)) { // админам лимит не нужен: они могут оформлять заказы за покупателей по телефону
     var maxNew = ordSettingNum_('max_new_orders', 3, 50);
     if (maxNew > 0 && newOrdersOf_(String(user.id)) >= maxNew) return { ok: false, error: 'too_many_new', max: maxNew };
   }
@@ -2154,10 +2154,10 @@ function setOrderStatus_(num, code, actor, token, extraTarget) {
       try {
         var sk = JSON.parse(found.o.svc || '{}') || {};
         if (sk.sv >= 2 && !sk.tk && Array.isArray(sk.i)) {
-          stockTaken = takeFromStock_(sk.i, true);
-          sk.tk = 1;
+          sk.tk = 1; // отметка ставится ДО списания: если списание оборвётся, повторная смена статуса не спишет остаток второй раз
           found.o.svc = JSON.stringify(sk);
           found.sheet.getRange(found.rowIndex, found.col.svc + 1).setValue(found.o.svc);
+          stockTaken = takeFromStock_(sk.i, true);
         }
       } catch (err) { console.error('stock: ' + safeErr_(err, true)); }
     }

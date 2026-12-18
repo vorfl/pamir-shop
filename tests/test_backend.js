@@ -3038,6 +3038,8 @@ console.log('Выпуск «по итогам аудита»: остаток, л
     const fourth = mk(1030);
     ok(first.every(r => r.ok) && fourth.ok === false && fourth.error === 'too_many_new' && fourth.max === 3 && nRows(g) === n0, '4-й неподтверждённый заказ: too_many_new, max = 3, строка не записана', fourth);
     ok(mk(1031).ok, 'другой покупатель не ограничен');
+    const adm4 = [mk(900), mk(900), mk(900), mk(900)];
+    ok(adm4.every(r => r.ok), 'админу лимит неподтверждённых не мешает: он оформляет заказы за покупателей по телефону', adm4.map(r => r.error));
     setStatus(g, first[0].number, 'c');
     ok(mk(1030).ok, 'после подтверждения одного заказа снова можно');
     const gz = fresh(); settings(gz, { max_new_orders: '0' });
