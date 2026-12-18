@@ -235,6 +235,19 @@ console.log('Админ-панель и служебное');
   const before = g.sent.length;
   g.call('setup');
   ok(!g.sent.slice(before).some(m => m.method === 'deleteWebhook') && g.triggers.indexOf('pollUpdates') < 0, 'setup() при включённом webhook не удаляет его и не включает опрос');
+  // Команда /id: покупателям в меню не показывается, админам — показывается; набранная вручную — отвечает.
+  const cmdSetup = g.sent.slice(before).filter(m => m.method === 'setMyCommands');
+  const hasId = m => m.payload.commands.some(c => c.command === 'id');
+  ok(cmdSetup.filter(m => !m.payload.scope).length === 2 && !cmdSetup.filter(m => !m.payload.scope).some(hasId), 'setup(): в меню команд покупателя нет /id');
+  ok(cmdSetup.filter(m => m.payload.scope).length > 0 && cmdSetup.filter(m => m.payload.scope).every(hasId), 'setup(): у админов /id в меню остаётся');
+  const beforeCmd = g.sent.length;
+  g.call('menuBotCommands');
+  const cmdMenu = g.sent.slice(beforeCmd);
+  ok(cmdMenu.length === 2 && cmdMenu.every(m => m.method === 'setMyCommands' && !m.payload.scope && !hasId(m) && m.payload.commands.length === 1 && m.payload.commands[0].command === 'start')
+    && cmdMenu.filter(m => m.payload.language_code === 'ru').length === 1, '«Оновити команди бота»: два вызова setMyCommands (UA и RU), только /start, без webhook и админов', cmdMenu.map(m => m.method));
+  const beforeId = g.sent.length;
+  g.post({ update_id: 990001, message: { chat: { id: 4242, type: 'private' }, from: { id: 4242, first_name: 'Гість', language_code: 'uk' }, text: '/id' } }, { src: 'tg', key: 'whsec' });
+  ok(g.sent.slice(beforeId).some(m => m.method === 'sendMessage' && String(m.payload.chat_id) === '4242' && /4242/.test(m.payload.text)), 'набранная вручную /id по-прежнему отвечает chat id');
   let threw = false;
   try { g.call('startPolling'); } catch (e) { threw = true; }
   ok(threw, 'startPolling() при включённом webhook останавливается с понятной ошибкой');

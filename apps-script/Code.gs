@@ -864,6 +864,7 @@ function onOpen() {
     .addItem('Перевірити каталог', 'menuCheckCatalog')
     .addItem('Оновити статистику продажів', 'menuStats')
     .addItem('Оновити опис бота', 'menuBotDescription')
+    .addItem('Оновити команди бота', 'menuBotCommands')
     .addSeparator()
     .addItem('Повідомити клієнтів про появу товарів', 'menuNotifyStock')
     .addItem('Увімкнути щоденні повідомлення клієнтам', 'menuDailyOn')
@@ -909,6 +910,29 @@ function menuBotDescription() {
     return j[0] + ': ' + (res && res.ok ? 'готово' : 'не вдалося') + (text.length > j[4] ? ' (текст обрізано до ' + j[4] + ' знаків)' : '');
   });
   ui.alert('Опис бота\n\n' + report.join('\n'));
+}
+
+/** Команды, которые покупатель видит в меню чата с ботом. Команды /id здесь нет: она нужна только будущим админам и отвечает, если набрать её вручную. */
+var CUSTOMER_COMMANDS_UA = [{ command: 'start', description: 'Відкрити магазин' }];
+var CUSTOMER_COMMANDS_RU = [{ command: 'start', description: 'Открыть магазин' }];
+
+/**
+ * Пункт меню PAMIR → «Оновити команди бота»: заново ставит список команд для покупателей (UA и RU) — только /start.
+ * Webhook, опрос, кнопку «Магазин», описание и команды админов не трогает. Повторный запуск безопасен.
+ */
+function menuBotCommands() {
+  var ui = SpreadsheetApp.getUi();
+  var token = scriptProps_().getProperty('BOT_TOKEN');
+  if (!token) { ui.alert('Не задано BOT_TOKEN у властивостях скрипта.'); return; }
+  var jobs = [
+    ['UA', { commands: CUSTOMER_COMMANDS_UA }],
+    ['RU', { language_code: 'ru', commands: CUSTOMER_COMMANDS_RU }]
+  ];
+  var report = jobs.map(function (j) {
+    var res = tg_(token, 'setMyCommands', j[1]);
+    return j[0] + ': ' + (res && res.ok ? 'готово' : 'не вдалося');
+  });
+  ui.alert('Команди бота\n\n' + report.join('\n') + '\n\nПокупці бачать у меню лише /start. Щоб побачити зміну, закрийте й знову відкрийте чат із ботом.');
 }
 
 /** Сбрасывает кэш: изменения в таблице видны в магазине сразу, а не через 5 минут. */
@@ -2245,12 +2269,9 @@ function setup() {
 
   var steps = [
     ['Кнопка меню «Магазин»', 'setChatMenuButton', { menu_button: { type: 'web_app', text: 'Магазин', web_app: { url: webapp } } }],
-    ['Команды (UA)', 'setMyCommands', { commands: [
-      { command: 'start', description: 'Відкрити магазин' },
-      { command: 'id', description: 'Показати мій chat id' }] }],
-    ['Команды (RU)', 'setMyCommands', { language_code: 'ru', commands: [
-      { command: 'start', description: 'Открыть магазин' },
-      { command: 'id', description: 'Показать мой chat id' }] }],
+    // Покупателям в меню команд — только /start. Команда /id по-прежнему отвечает, если её набрать (нужна, чтобы добавить админа), но в меню её видят только админы.
+    ['Команды (UA)', 'setMyCommands', { commands: CUSTOMER_COMMANDS_UA }],
+    ['Команды (RU)', 'setMyCommands', { language_code: 'ru', commands: CUSTOMER_COMMANDS_RU }],
     ['Описание (UA)', 'setMyDescription', { description:
       'PAMIR — горіхи, сухофрукти та східні солодощі з Центрального ринку Харкова. Курага з власного саду в Ісфарі.\n\nНатисніть «Магазин», зберіть кошик і оформіть замовлення: самовивіз з ринку або Нова пошта.' }],
     ['Описание (RU)', 'setMyDescription', { language_code: 'ru', description:
