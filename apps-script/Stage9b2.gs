@@ -555,7 +555,7 @@ function fuMoney_(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d)
  * заказы за вчера (без тестовых, отменённых и «немає в наявності»), подтверждённые и ещё не отправленные, товары «немає», товары без цены.
  */
 function digestText_(ss, now) {
-  var tz = ss.getSpreadsheetTimeZone() || 'Europe/Kiev';
+  var tz = 'Europe/Kiev'; // сводка живёт по киевскому времени независимо от пояса таблицы
   var dayKey = function (t) { return Utilities.formatDate(new Date(t), tz, 'yyyy-MM-dd'); };
   var yesterday = dayKey(now - FU_DAY_MS);
   var yN = 0, ySum = 0, ship = [];
@@ -586,7 +586,7 @@ function digestText_(ss, now) {
 }
 
 /**
- * Раз на час из hourlyJob: если сейчас digest_hour (часовой пояс таблицы) и сегодня ещё не слали — сводка админам с правом «Статистика».
+ * Раз на час из hourlyJob: если сейчас digest_hour (по Киеву) и сегодня ещё не слали — сводка админам с правом «Статистика».
  * Пусто или не 0–23 — выключено. Отметка дня — свойство скрипта DIGEST_LAST (дата, не секрет). Возвращает число получателей.
  */
 function digestJob_() {
@@ -596,7 +596,7 @@ function digestJob_() {
   var token = props.getProperty('BOT_TOKEN');
   if (!token) return 0;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var tz = ss.getSpreadsheetTimeZone() || 'Europe/Kiev';
+  var tz = 'Europe/Kiev'; // сводка живёт по киевскому времени независимо от пояса таблицы
   var now = Date.now();
   if (Number(Utilities.formatDate(new Date(now), tz, 'HH')) !== Number(raw)) return 0;
   var today = Utilities.formatDate(new Date(now), tz, 'yyyy-MM-dd');

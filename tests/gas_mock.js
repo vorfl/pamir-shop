@@ -153,10 +153,11 @@ function createGas(codePath, seed) {
     };
   }
 
+  let sheetTz = 'Europe/Kiev'; // часовой пояс таблицы; меняется g.setSheetTz('Europe/Berlin')
   const ss = {
     getSheetByName: n => { io.sheetByName++; return sheets[n] || null; },
     insertSheet: n => { sheets[n] = new Sheet(n, [], ops, lockLog, io); return sheets[n]; },
-    getSpreadsheetTimeZone: () => 'Europe/Kiev',
+    getSpreadsheetTimeZone: () => sheetTz,
     getId: () => 'SS-ID-1',
     getName: () => 'PAMIR — Товари',
     getUrl: () => 'https://docs.google.com/spreadsheets/d/SS-ID-1/edit',
@@ -265,6 +266,7 @@ function createGas(codePath, seed) {
     setLockBusy(scriptMs, docMs) { lockCfg.script = scriptMs || 0; lockCfg.doc = docMs || 0; },
     setDocLockNull(v) { lockCfg.docNull = !!v; },
     setUserLockBusy(ms) { lockCfg.user = ms || 0; },
+    setSheetTz(tz) { sheetTz = tz || 'Europe/Kiev'; },
     setUserLockNull(v) { lockCfg.userNull = !!v; },
     /** Сдвиг часов внутри Code.gs (Date.now) вперёд на ms: «прошла минута». */
     advance(ms) { sandbox.__shift = (sandbox.__shift || 0) + ms; },

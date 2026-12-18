@@ -1073,6 +1073,15 @@ console.log('Волна Б2, блок 12: утренняя сводка (digest_
   ok(true, 'в другой час сводки нет');
   ['', 'abc', 24, -1, '1.5', '99'].forEach(v => { const w = world({}, v); w.call('hourlyJob'); if (w.sent.some(m => /Зведення PAMIR|Вчора замовлень/.test(m.payload.text || ''))) ok(false, 'digest_hour = ' + JSON.stringify(v) + ' — выключено', v); });
   ok(true, 'пустой digest_hour и значения вне 0–23 — сводка выключена');
+  // Выпуск «по итогам аудита»: час сводки и «вчера» — по Киеву, даже если часовой пояс таблицы другой (Берлин = Киев − 1 час)
+  {
+    const hourBerlin = () => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', hour12: false }).format(new Date())) % 24;
+    const wk = world({}, H); wk.setSheetTz('Europe/Berlin'); wk.call('hourlyJob');
+    ok(wk.sent.some(m => /Зведення PAMIR/.test(m.payload.text || '')), 'пояс таблицы Берлин, digest_hour = час по Киеву: сводка уходит');
+    ok(/Вчора: замовлень 2 на 350/.test((wk.sent.find(m => /Зведення PAMIR/.test(m.payload.text || '')) || { payload: { text: '' } }).payload.text.replace(/ /g, ' ')), 'сводка по Киеву: «вчера» считается по киевским суткам');
+    const wb = world({}, hourBerlin()); wb.setSheetTz('Europe/Berlin'); wb.call('hourlyJob');
+    ok(!wb.sent.some(m => /Зведення PAMIR|Вчора замовлень/.test(m.payload.text || '')), 'пояс таблицы Берлин, digest_hour = берлинский час (по Киеву другой): сводки нет');
+  }
   const noset = fuWorld({ orders: [] }); noset.call('hourlyJob');
   ok(!noset.sent.some(m => /Зведення|Вчора/.test(m.payload.text || '')) && !noset.props.DIGEST_LAST, 'нет настройки (нет листа «Налаштування») — выключено, ничего не пишется');
   // нечего сказать
@@ -1363,6 +1372,7 @@ console.log('Волна Б2, блок 4: orders.npTtn и свой cityRef в з�
   ok(!('npTtn' in admP(gk, 900, 'admin.orders')) && !('npp' in catalog(gk).c.shop), 'нет ключа: ни npTtn, ни shop.npp');
   // заказ с cityRef
   const go = npWorld(); npStub9(go);
+  go.call('saveSettings_', { max_new_orders: '0' }); // тест шлёт много заказов от одного покупателя: лимит неподтверждённых выключен
   const body = { action: 'order', initData: go.initData(U(601)), items: [{ id: 'SPS-001', g: 50, q: 1 }], total: 35, name: NPNAME, phone: '+380501234567', delivery: 'np', city: 'Харків', branch: '12', npType: 'branch', pay: 'cash', lang: 'ua', cityRef: NPC.toUpperCase() };
   const r1 = go.post(Object.assign({ rid: 'rA1' }, body));
   ok(r1.ok && svcB(go, r1.number).nc === NPC, 'заказ с cityRef: Ref города записан в «Службове» (svc.nc, строчными)', r1);
@@ -3322,7 +3332,10 @@ console.log('Выпуск Б4: кэш — версия, onEdit, все пути 
   const gq = mk(); const c3 = b4.counter(gq); gq.get({ action: 'catalog' });
   const r1 = order(gq, U(1), [{ id: 'SWT-004', g: 0, q: 1 }], 65);
   ok(r1.ok === true && c3.lite === 1 && c3.n === 1, 'заказ строит только лёгкий список цен (lite), полный каталог не собирает', [r1.ok, c3]);
-  ok(gq.get({ action: 'catalog' }).products.find(p => p.id === 'SWT-004').q === 2, 'после заказа остаток в каталоге уже новый (2)');
+  // Выпуск «по итогам аудита»: заказ остаток НЕ меняет (намеренная смена поведения), остаток списывается при подтверждении
+  ok(gq.get({ action: 'catalog' }).products.find(p => p.id === 'SWT-004').q === 3, 'после заказа остаток в каталоге прежний (3): списание только при подтверждении');
+  admP(gq, 900, 'admin.status', { num: r1.number, code: 'c' });
+  ok(gq.get({ action: 'catalog' }).products.find(p => p.id === 'SWT-004').q === 2, 'после подтверждения остаток в каталоге уже новый (2)');
   // цена и наличие при заказе — по таблице, а не по кэшу
   const gs = mk(); gs.get({ action: 'catalog' });
   const stockCol = gs.sheets['Товари'].rows[0].indexOf('Наявність');
@@ -3943,9 +3956,14 @@ const q7 = (() => {
     const cc = { n: 0 }; const orig = g.sandbox.clearCatalogCache_;
     g.sandbox.clearCatalogCache_ = (...a) => { cc.n++; return orig(...a); };
     const qi = tbl().h.indexOf('Залишок'), si = tbl().h.indexOf('Наявність');
+    // Выпуск «по итогам аудита»: остаток списывается при подтверждении, а не при заказе (намеренная смена поведения)
+    const confirm = num => g.post({ action: 'admin.status', initData: g.initData(U(900)), num, code: 'c' });
     const r1 = g.post(body(g, U(708), { items: [{ id: 'SWT-004', g: 0, q: 1 }], total: 65 }));
-    ok(r1.ok && tbl().r[qi] === 2 && tbl().r[si] === 'є' && cc.n === 1, 'А6 «Залишок» 3 → 2, каталог помечен изменённым один раз', [r1, tbl().r[qi], cc.n]);
+    ok(r1.ok && tbl().r[qi] === 3 && tbl().r[si] === 'є' && cc.n === 0, 'А6 заказ «Залишок» не меняет, каталог не помечается', [r1, tbl().r[qi], cc.n]);
+    confirm(r1.number);
+    ok(tbl().r[qi] === 2 && tbl().r[si] === 'є' && cc.n === 1, 'А6 подтверждение: «Залишок» 3 → 2, каталог помечен изменённым один раз', [tbl().r[qi], cc.n]);
     const r2 = g.post(body(g, U(709), { items: [{ id: 'SWT-004', g: 0, q: 2 }], total: 130 }));
+    confirm(r2.number);
     ok(r2.ok && tbl().r[qi] === 0 && tbl().r[si] === 'немає' && cc.n === 2, 'А6 до нуля → «немає»', [tbl().r[qi], tbl().r[si]]);
     const before = JSON.stringify(g.sheets['Товари'].rows); cc.n = 0;
     const r3 = g.post(body(g, U(710)));

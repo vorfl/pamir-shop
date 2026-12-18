@@ -14,6 +14,12 @@ const oldGsPath = name => { const d = path.join(oldGsDir, name.replace(/\.gs$/, 
 
 // Бэкенд выпуска А (до волны Б1): в main теперь уже бэкенд Б1, поэтому для проверок «без admin.message / без блоков источников» берём коммит слияния выпуска А.
 const OLD_REF_A = '185bff6';
+/** Code.gs старого бэкенда выпуска А. Если коммита нет (неглубокая копия), берём ближайший доступный предыдущий (HEAD~1) и пишем об этом: проверки «без новых полей» на нём могут вести себя иначе. */
+function oldGsFromRef() {
+  const cwd = path.join(__dirname, '..'), ref = process.env.OLD_BACKEND_REF || OLD_REF_A;
+  const show = r => execSync('git show ' + r + ':apps-script/Code.gs', { cwd, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 });
+  try { return show(ref); } catch (e) { console.log('  замена: в копии репозитория нет коммита ' + ref + ', старый бэкенд берётся из HEAD~1'); return show('HEAD~1'); }
+}
 let pass = 0, fail = 0;
 function ok(cond, name, extra) {
   if (cond) { pass++; console.log('  ok   ' + name); }
@@ -2396,7 +2402,7 @@ const smallTargets = page => page.evaluate(() => {
     const before = async page => {
       await page.route(/\/img\/products\//, r => {
         const u = r.request().url(); reqs.push(u);
-        if (/\/s\/DRY-001\.webp\?v=29$/.test(u) || /DRY-002\.webp\?v=29$/.test(u)) { r.fulfill({ status: 404, body: '' }); return; }
+        if (/\/s\/DRY-001\.webp\?v=30$/.test(u) || /DRY-002\.webp\?v=30$/.test(u)) { r.fulfill({ status: 404, body: '' }); return; }
         r.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg });
       });
       await page.route('https://drive.google.com/**', r => { reqs.push(r.request().url()); r.fulfill({ status: 200, contentType: 'image/svg+xml', body: svg }); });
@@ -2406,21 +2412,21 @@ const smallTargets = page => page.evaluate(() => {
     await page.waitForTimeout(700);
     const src = id => page.evaluate(i => { const im = document.querySelector('#grid .card[data-id="' + i + '"] .card__img img'); return im ? im.getAttribute('src') : null; }, id);
     const has = re => reqs.some(u => re.test(u));
-    ok(/\/img\/products\/s\/DRY-039\.webp\?v=29$/.test(await src('DRY-039')) && has(/\/s\/DRY-039\.webp\?v=29$/) && !has(/\/img\/products\/DRY-039\.webp\?v=29$/), 'карточка берёт маленькую копию (…/s/DRY-039.webp), большая не загружается', reqs);
-    ok(/\/img\/products\/DRY-001\.webp\?v=29$/.test(await src('DRY-001')) && has(/\/s\/DRY-001\.webp\?v=29$/) && await page.evaluate(() => document.querySelector('#grid .card[data-id="DRY-001"] .card__img img').naturalWidth > 0), 'маленькой копии нет (404) — карточка один раз подставляет большую', await src('DRY-001'));
-    ok(await src('DRY-002') === null && await count(page, '#grid .card[data-id="DRY-002"] .card__img .mark') === 1 && reqs.filter(u => /\/s\/DRY-002\.webp\?v=29$/.test(u)).length === reqs.filter(u => /\/img\/products\/DRY-002\.webp\?v=29$/.test(u)).length && reqs.filter(u => /DRY-002/.test(u)).length <= 4, 'нет ни маленькой, ни большой — заглушка; на каждую отрисовку одна попытка маленькой и одна большой, без цикла', reqs.filter(u => /DRY-002/.test(u)));
+    ok(/\/img\/products\/s\/DRY-039\.webp\?v=30$/.test(await src('DRY-039')) && has(/\/s\/DRY-039\.webp\?v=30$/) && !has(/\/img\/products\/DRY-039\.webp\?v=30$/), 'карточка берёт маленькую копию (…/s/DRY-039.webp), большая не загружается', reqs);
+    ok(/\/img\/products\/DRY-001\.webp\?v=30$/.test(await src('DRY-001')) && has(/\/s\/DRY-001\.webp\?v=30$/) && await page.evaluate(() => document.querySelector('#grid .card[data-id="DRY-001"] .card__img img').naturalWidth > 0), 'маленькой копии нет (404) — карточка один раз подставляет большую', await src('DRY-001'));
+    ok(await src('DRY-002') === null && await count(page, '#grid .card[data-id="DRY-002"] .card__img .mark') === 1 && reqs.filter(u => /\/s\/DRY-002\.webp\?v=30$/.test(u)).length === reqs.filter(u => /\/img\/products\/DRY-002\.webp\?v=30$/.test(u)).length && reqs.filter(u => /DRY-002/.test(u)).length <= 4, 'нет ни маленькой, ни большой — заглушка; на каждую отрисовку одна попытка маленькой и одна большой, без цикла', reqs.filter(u => /DRY-002/.test(u)));
     const catImg = st.gas.get({ action: 'catalog' }).products.find(p => p.id === 'DRY-003').img;
     ok(/drive\.google\.com/.test(catImg) && await src('DRY-003') === catImg && !/\/s\//.test(await src('DRY-003')), 'адрес Google Drive не меняется', [catImg, await src('DRY-003')]);
     const miniSrc = await page.evaluate(() => { const im = document.querySelector('.mini[data-id="DRY-039"] img'); return im ? im.getAttribute('src') : ''; });
-    ok(!miniSrc || /\/s\/DRY-039\.webp\?v=29$/.test(miniSrc), 'ленты (mini) тоже берут маленькую копию', miniSrc);
+    ok(!miniSrc || /\/s\/DRY-039\.webp\?v=30$/.test(miniSrc), 'ленты (mini) тоже берут маленькую копию', miniSrc);
     await page.locator('#grid .card[data-id="DRY-039"] .card__name').click();
     await page.waitForSelector('.sheet__img img');
     await page.waitForTimeout(300);
-    ok(/\/img\/products\/DRY-039\.webp\?v=29$/.test(await page.getAttribute('.sheet__img img', 'src')) && has(/\/img\/products\/DRY-039\.webp\?v=29$/), 'шторка товара берёт большое фото');
+    ok(/\/img\/products\/DRY-039\.webp\?v=30$/.test(await page.getAttribute('.sheet__img img', 'src')) && has(/\/img\/products\/DRY-039\.webp\?v=30$/), 'шторка товара берёт большое фото');
     await page.click('[data-action="add"]');
     await page.click('#toastBtn');
     await page.waitForSelector('.line__img img');
-    ok(/\/img\/products\/s\/DRY-039\.webp\?v=29$/.test(await page.getAttribute('.line__img img', 'src')), 'корзина берёт маленькую копию');
+    ok(/\/img\/products\/s\/DRY-039\.webp\?v=30$/.test(await page.getAttribute('.line__img img', 'src')), 'корзина берёт маленькую копию');
     ok(errors.length === 0, 'в консоли браузера нет ошибок', errors);
     await ctx.close(); st.server.close();
     // файлы: у каждого большого фото есть копия не тяжелее 30 КБ
@@ -2460,7 +2466,7 @@ const smallTargets = page => page.evaluate(() => {
       await page.waitForSelector('#grid .card');
       const tag = ' (' + theme + ')';
       const cardSrc = await page.evaluate(() => document.querySelector('#grid .card[data-id="DRY-039"] .card__img img').getAttribute('src'));
-      ok(/\/img\/products\/s\/DRY-039\.webp\?v=29$/.test(cardSrc) && !/\/p\//.test(cardSrc), 'карточка каталога товара с i2 берёт первое (маленькое) фото' + tag, cardSrc);
+      ok(/\/img\/products\/s\/DRY-039\.webp\?v=30$/.test(cardSrc) && !/\/p\//.test(cardSrc), 'карточка каталога товара с i2 берёт первое (маленькое) фото' + tag, cardSrc);
       await page.locator('#grid .card[data-id="DRY-039"] .card__name').click();
       await page.waitForSelector('.sheet__strip');
       await page.waitForTimeout(400);
@@ -2470,7 +2476,7 @@ const smallTargets = page => page.evaluate(() => {
         return { first: sl[0].getAttribute('src'), second: sl[1].getAttribute('src'), lazy: sl[1].getAttribute('loading'), cur: d.map(x => x.classList.contains('is-on')), tag: d.map(x => x.tagName), hidden: document.querySelector('.sheet__dots').getAttribute('aria-hidden'),
           gap: Math.round(d[1].getBoundingClientRect().left - d[0].getBoundingClientRect().right), dist: Math.round(d[1].getBoundingClientRect().left - d[0].getBoundingClientRect().left), snap: getComputedStyle(document.querySelector('.sheet__strip')).scrollSnapType };
       });
-      ok(/\/img\/products\/DRY-039\.webp\?v=29$/.test(info.first) && /\/img\/products\/p\/DRY-039\.webp\?v=29$/.test(info.second) && info.lazy === 'lazy', 'слайды: первое фото и второе (…/p/DRY-039.webp, loading=lazy)' + tag, info);
+      ok(/\/img\/products\/DRY-039\.webp\?v=30$/.test(info.first) && /\/img\/products\/p\/DRY-039\.webp\?v=30$/.test(info.second) && info.lazy === 'lazy', 'слайды: первое фото и второе (…/p/DRY-039.webp, loading=lazy)' + tag, info);
       ok(info.cur[0] === true && info.cur[1] === false && /x mandatory/.test(info.snap), 'активна первая точка; у ленты scroll-snap' + tag, info);
       const dots = await page.evaluate(() => { const b = document.querySelector('.sheet__dots'), r = b.getBoundingClientRect(), d = [].slice.call(b.querySelectorAll('.sheet__dot')); return { tag: b.tagName, label: b.getAttribute('aria-label'), w: Math.round(r.width), h: Math.round(r.height), n: d.length, gap: Math.round(d[1].getBoundingClientRect().left - d[0].getBoundingClientRect().right), hid: d.every(x => x.getAttribute('aria-hidden') === 'true') }; });
       ok(dots.tag === 'BUTTON' && dots.label === 'Наступне фото' && dots.w >= 44 && dots.h >= 44 && dots.n === 2 && dots.gap >= 8 && dots.gap <= 10 && dots.hid, 'полоска точек — одна кнопка ≥ 44×44 с подписью «Наступне фото», точки внутри на расстоянии 8–10 px' + tag, dots);
@@ -2501,7 +2507,7 @@ const smallTargets = page => page.evaluate(() => {
       // корзина — только первое фото (маленькая копия)
       await page.click('[data-action="add"]'); await page.click('#toastBtn');
       await page.waitForSelector('.line__img img');
-      ok(/\/img\/products\/s\/DRY-039\.webp\?v=29$/.test(await page.getAttribute('.line__img img', 'src')), 'корзина берёт первое маленькое фото' + tag);
+      ok(/\/img\/products\/s\/DRY-039\.webp\?v=30$/.test(await page.getAttribute('.line__img img', 'src')), 'корзина берёт первое маленькое фото' + tag);
       ok(!reqs.some(u => /\/s\/p\//.test(u)), 'маленькой копии второго фото не запрашивали' + tag, reqs.filter(u => /\/p\//.test(u)));
       await ctx.close();
 
@@ -2962,9 +2968,15 @@ const smallTargets = page => page.evaluate(() => {
 
   /* ---------------- Блок 2: старый бэкенд ---------------- */
   console.log('Выпуск Б · блок 2: админка со СТАРЫМ бэкендом');
-  {
+  oldBackendBlock: {
     const oldCode = oldGsPath('Code.old.gs');
-    fs.writeFileSync(oldCode, execSync('git show ' + (process.env.OLD_BACKEND_REF || OLD_REF_A) + ':apps-script/Code.gs', { cwd: path.join(__dirname, '..') }));
+    const oldRef = process.env.OLD_BACKEND_REF || OLD_REF_A;
+    try {
+      fs.writeFileSync(oldCode, execSync('git show ' + oldRef + ':apps-script/Code.gs', { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }));
+    } catch (e) {
+      console.log('  пропущено: в копии репозитория нет коммита ' + oldRef + ' (блок «админка со старым бэкендом» не выполнялся)');
+      break oldBackendBlock;
+    }
     const st = await start(8843, oldCode, s => { withPhotos(s); });
     const g = st.gas, n = a => st.log.filter(x => x.action === a).length;
     const { ctx, page, errors } = await open(browser, st.url, { uid: 900, query: '?admin=1' });
@@ -3075,6 +3087,9 @@ const smallTargets = page => page.evaluate(() => {
         if (mode === 'abort') return route.abort();
         if (mode === '500') return route.fulfill({ status: 500, contentType: 'text/plain', body: 'oops' });
         if (mode === 'changed') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'changed' }) });
+        if (mode === 'toomany') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'too_many_new', max: 3 }) });
+        if (mode === 'busy') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'busy' }) });
+        if (mode === 'left') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, error: 'changed', left: { [JSON.parse(cart0).i[0].id]: 0 } }) });
       }
       return route.continue();
     });
@@ -3112,6 +3127,34 @@ const smallTargets = page => page.evaluate(() => {
     await A.page.click('[data-action="retry-order"]');
     await A.page.waitForFunction(() => document.body.getAttribute('data-view') === 'cart');
     ok(await ridLS() === '', 'ответ «changed»: ключ сброшен');
+    await A.page.evaluate(() => window.__tg.main.cb());
+    await A.page.waitForSelector('#form');
+    // too_many_new и busy: сообщение, кнопка снова активна, корзина на месте
+    mode = 'toomany';
+    await A.page.evaluate(() => window.__tg.main.cb());
+    await A.page.waitForSelector('#formErr:not([hidden])');
+    const tm = await text(A.page, '#formErr');
+    ok(/У вас уже є замовлення, які ми ще не підтвердили\. Дочекайтеся підтвердження або напишіть нам/.test(tm) && !/\{contact\}/.test(tm) && await cartLS() === cart0, 'too_many_new: сообщение про неподтверждённые заказы, корзина на месте', tm);
+    ok((await smallTargets(A.page)).length === 0 && await noOverflow(A.page), 'too_many_new: без горизонтальной прокрутки, кнопки ≥ 44 px');
+    await A.page.screenshot({ path: OUT + '/133-too-many-new-light-uk.png', fullPage: true });
+    mode = 'busy';
+    await A.page.evaluate(() => window.__tg.main.cb());
+    await A.page.waitForFunction(() => /Зараз дуже багато замовлень/.test((document.getElementById('formErr') || {}).textContent || ''));
+    ok(await cartLS() === cart0 && seen.filter(x => x).length > 3, 'busy: «Зараз дуже багато замовлень», можно повторить, корзина на месте');
+    // changed + left: количество уменьшается, понятное сообщение
+    mode = 'left';
+    await A.page.evaluate(() => window.__tg.main.cb());
+    await A.page.waitForFunction(() => /Цього товару залишилось менше/.test((document.querySelector('.page') || {}).textContent || ''));
+    const leftTxt = await text(A.page, '.page');
+    ok(/Цього товару залишилось менше, ніж у кошику/.test(leftTxt) && JSON.parse(await cartLS()).i.length === 0, 'changed + left: строка с нулевым остатком убрана, сообщение про остаток', leftTxt.slice(0, 200));
+    ok(await noOverflow(A.page), 'сообщение об остатке: без горизонтальной прокрутки');
+    await A.page.screenshot({ path: OUT + '/134-left-notice-light-uk.png', fullPage: true });
+    // вернуть корзину для проверки успеха
+    await A.page.evaluate(c => { localStorage.setItem('pamir_cart_v1', c); }, cart0);
+    await A.page.reload({ waitUntil: 'networkidle' });
+    await A.page.waitForSelector('.card');
+    await A.page.click('.tabbar [data-go="cart"]');
+    await A.page.waitForSelector('.line');
     await A.page.evaluate(() => window.__tg.main.cb());
     await A.page.waitForSelector('#form');
     // успех: подпись уходит в заказ, ключ и подпись очищаются
@@ -3303,7 +3346,7 @@ const smallTargets = page => page.evaluate(() => {
     st.gas.post({ action: 'ev', initData: st.gas.initData({ id: 72 }), sid: 'z', events: [{ e: 'src', v: 'qr2', t: Date.now() }] });
     // старый бэкенд: статистика открывается, блоков нет
     const oldCodeS = oldGsPath('Code.old.src.gs');
-    fs.writeFileSync(oldCodeS, execSync('git show ' + (process.env.OLD_BACKEND_REF || OLD_REF_A) + ':apps-script/Code.gs', { cwd: path.join(__dirname, '..') }));
+    fs.writeFileSync(oldCodeS, oldGsFromRef());
     const soS = await start(8874, oldCodeS, s => { withPhotos(s); });
     const Os = await open(browser, soS.url, { uid: 900, query: '?admin=1', w: 360, h: 740 });
     await Os.page.waitForSelector('.ord');
@@ -3373,7 +3416,7 @@ const smallTargets = page => page.evaluate(() => {
     const e1 = items();
     ok(e1.length === 1 && /boom1/.test(e1[0].m) && !/123 45 67|\+380 50/.test(e1[0].m) && e1[0].m.length <= 200, 'ошибка скрипта уходит записью err; телефон из текста вычищен', e1);
     const body1 = JSON.stringify(errReqs[0]);
-    ok(/^[a-z0-9]{8,32}$/.test(errReqs[0].did) && e1[0].s === 'catalog' && e1[0].v === '29' && !/initData|Олена|Тест|hash=|user=/.test(body1.replace('Тестовая ошибка', '')), 'в записи: did, экран (catalog), версия (29); без initData и данных покупателя', body1);
+    ok(/^[a-z0-9]{8,32}$/.test(errReqs[0].did) && e1[0].s === 'catalog' && e1[0].v === '30' && !/initData|Олена|Тест|hash=|user=/.test(body1.replace('Тестовая ошибка', '')), 'в записи: did, экран (catalog), версия (30); без initData и данных покупателя', body1);
     ok(await c.page.evaluate(() => /^[a-z0-9]{8,32}$/.test(localStorage.getItem('pamir_did'))), 'did — случайная строка в хранилище устройства');
     // одинаковые подряд не дублируются
     await boom('Тестовая ошибка boom1 телефон +380 50 123 45 67');
@@ -4233,7 +4276,7 @@ const smallTargets = page => page.evaluate(() => {
         await X.ctx.close();
       }
       const oldCode = oldGsPath('Code.oldA.gs');
-      fs.writeFileSync(oldCode, execSync('git show ' + (process.env.OLD_BACKEND_REF || OLD_REF_A) + ':apps-script/Code.gs', { cwd: path.join(__dirname, '..') }));
+      fs.writeFileSync(oldCode, oldGsFromRef());
       const so = await start(8902, oldCode, s => { withPhotos(s); });
       const O = await open(browser, so.url, { uid: 501, start: 're-0001' });
       await O.page.waitForSelector('.page .my');
@@ -4488,7 +4531,7 @@ const smallTargets = page => page.evaluate(() => {
       ok(sent && sent.cityRef === REF_KH, 'без shop.npp: cityRef всё равно уходит (город выбран из подсказки)');
       await c.ctx.close(); st2.server.close();
       const oldCode = oldGsPath('Code.oldB4.gs');
-      fs.writeFileSync(oldCode, execSync('git show ' + (process.env.OLD_BACKEND_REF || OLD_REF_A) + ':apps-script/Code.gs', { cwd: path.join(__dirname, '..') }));
+      fs.writeFileSync(oldCode, oldGsFromRef());
       const so = await start(8913, oldCode, s => { withPhotos(s); });
       const o = await open(browser, so.url, { uid: 922, start: 'DRY-039' });
       await o.page.waitForSelector('.sheet__title');
@@ -5439,7 +5482,7 @@ const smallTargets = page => page.evaluate(() => {
     ok(/^https:\/\/pamir-bot\.pochoev2306\.workers\.dev\/np$/.test(NPW), 'боевой config.js: NP_URL = https://pamir-bot.pochoev2306.workers.dev/np', NPW);
     const html = fs.readFileSync(path.join(__dirname, '..', 'webapp', 'index.html'), 'utf8');
     const vCfg = (/config\.js\?v=(\d+)/.exec(html) || [])[1], vApp = (/app\.js\?v=(\d+)/.exec(html) || [])[1], vCss = (/styles\.css\?v=(\d+)/.exec(html) || [])[1];
-    ok(vCfg === '29' && vApp === '29' && vCss === '29', 'index.html: config.js, app.js, styles.css — все с ?v=29 (телефоны не оставят старый config)', [vCfg, vApp, vCss]);
+    ok(vCfg === '30' && vApp === '30' && vCss === '30', 'index.html: config.js, app.js, styles.css — все с ?v=30 (телефоны не оставят старый config)', [vCfg, vApp, vCss]);
     const st = await start(8990, undefined, s => { withPhotos(s); });
     const cat = (notice) => () => { const j = JSON.parse(JSON.stringify(st.gas.get({ action: 'catalog' }))); j.shop.notice = { ua: notice, ru: notice }; return j; };
     // cacheState: значение X-Pamir-Cache (null — заголовка нет); expose === false — заголовок есть, но без Access-Control-Expose-Headers (браузер его не покажет странице)
